@@ -1,0 +1,34 @@
+# Banque de questions
+
+Les questions d'examen du cours « Introduction à la psychologie du développement cognitif », et la façon dont l'assistant les ajoute, les retrouve et les exporte.
+
+## Language
+
+**Question**:
+Une famille de variantes rattachée à une section et identifiée par un numéro (`Ch1_Q1`, `Mix_Q2`).
+_Avoid_: Groupe, famille
+
+**Variante**:
+Une version concrète d'une question (`Ch1_Q1b`) : un énoncé, quatre propositions, une réponse correcte, une année et des utilisations. Une question à variante unique n'a pas de lettre (`Ch1_Q3`).
+_Avoid_: Version, sous-question
+
+**Section**:
+L'endroit où une question est rangée : un chapitre de 1 à 10, ou Mix.
+_Avoid_: Catégorie
+
+**Chapitres liés**:
+Les chapitres couverts par une question de la section Mix ; ils forment son nom (`Ch6-7-9_Q1`). Sans chapitres liés, elle s'appelle `Mix_Qk`.
+
+**Énoncé**:
+Le contenu d'une variante qui pose la question : un texte (parfois une explication), suivi éventuellement d'une ou plusieurs images. Toutes les images d'une variante appartiennent à son énoncé.
+
+**Proposition**:
+L'une des quatre réponses possibles d'une variante (A à D) : un texte seul, jamais d'image.
+_Avoid_: Réponse, choix, option
+
+**Réponse correcte**:
+La lettre de la proposition juste ; en gras dans les documents Word.
+
+**Utilisations**:
+Un texte libre unique qui liste où une variante a servi (`Quiz Ch1 (20-21)`, `Exam R (08/2023)`).
+_Avoid_: Usage, moment d'utilisation

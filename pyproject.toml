@@ -1,0 +1,22 @@
+[project]
+name = "quizz-automation"
+version = "0.1.0"
+description = "Banque de questions d'examen : import Word, révision, recherche et export"
+requires-python = ">=3.12"
+dependencies = [
+    "nicegui[native]>=4.2",
+    "python-docx>=1.1",
+]
+
+[project.scripts]
+quizz-automation = "quizz_automation.app:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,264 @@
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from quizz_automation.banque import Banque
+
+SAMPLES = Path(__file__).resolve().parent.parent / 'samples'
+DATABASE = SAMPLES / 'current_database.docx'
+
+
+@pytest.fixture
+def banque(tmp_path):
+    return Banque(tmp_path / 'banque.sqlite')
+
+
+@pytest.fixture
+def imported(banque):
+    banque.import_database(DATABASE)
+    return banque
+
+
+def ids(variantes):
+    return [v.identifier for v in variantes]
+
+
+def test_initial_import_keeps_every_variante_in_document_order(imported):
+    assert ids(imported.search()) == [
+        'Ch1_Q1a', 'Ch1_Q1b', 'Ch1_Q1c', 'Ch1_Q2a', 'Ch1_Q2b', 'Ch1_Q3', 'Ch1_Q4',
+        'Ch2_Q1a', 'Ch2_Q1b', 'Ch2_Q2', 'Ch2_Q3',
+        'Ch6_Q26', 'Ch6_Q30', 'Mix_Q1', 'Mix_Q2', 'Ch6-7-9_Q1a', 'Ch6-7-9_Q1b',
+    ]
+
+
+def find(banque, identifier):
+    return next(v for v in banque.search() if v.identifier == identifier)
+
+
+def test_initial_import_keeps_the_fields_of_a_variante(imported):
+    v = find(imported, 'Ch1_Q1c')
+    assert v.enonce.text == 'Texte de la question'
+    assert [p.text for p in v.props] == ['Réponse A', 'Réponse B', 'Réponse C', 'Réponse D']
+    assert (v.correct, v.french, v.year, v.uses) == ('A', 'Yes', '2021-2022', 'Exam (08/2022)')
+
+
+def test_initial_import_keeps_every_use_on_its_own_line(imported):
+    assert find(imported, 'Mix_Q1').uses == 'Exam (01/2021)\nExam R (08/2023)'
+
+
+def test_images_always_belong_to_the_enonce_even_when_they_sit_in_a_proposition(imported):
+    v = find(imported, 'Ch2_Q3')
+    assert len(v.enonce.images) == 1 and v.enonce.images[0][:4] == b'\x89PNG'
+    assert [p.images for p in v.props] == [[], [], [], []]
+    assert v.props[3].text == 'Réponse D'
+    assert v.has_image and not find(imported, 'Ch2_Q2').has_image
+
+
+def test_initial_import_reports_inconsistencies(banque):
+    problems = banque.import_database(DATABASE)
+    assert [(p.identifier, p.message) for p in problems] == [
+        ('Ch1_Q2b', 'Année manquante'),
+        ('Ch1_Q5', 'L’identifiant Ch1_Q5 est rangé sous la question Ch1_Q4'),
+    ]
+
+
+def test_each_problem_points_to_the_stored_variante(banque):
+    problems = banque.import_database(DATABASE)
+    by_id = {v.id: v.identifier for v in banque.search()}
+    assert [by_id[p.variante_id] for p in problems] == ['Ch1_Q2b', 'Ch1_Q4']
+
+
+def without_ids(variantes):
+    for v in variantes:
+        v.id = None
+    return variantes
+
+
+def test_export_then_reimport_gives_back_the_same_bank(imported, tmp_path):
+    exported = tmp_path / 'export.docx'
+    imported.export(exported)
+
+    again = Banque(tmp_path / 'again.sqlite')
+    problems = again.import_database(exported)
+    assert [(p.identifier, p.message) for p in problems] == [('Ch1_Q2b', 'Année manquante')]
+    assert without_ids(again.search()) == without_ids(imported.search())
+    assert again.sections() == imported.sections()
+
+
+def test_sections_come_from_the_headings_of_the_database(imported):
+    assert imported.sections() == [('1', 'Notions, débats, approches & méthodes'), ('2', 'Histoire et biologie'),
+                                   ('Mix', 'Additional mixed questions')]
+
+
+NEW_QUESTIONS = SAMPLES / 'adding_a_new_question.docx'
+TODAY = date(2026, 12, 18)
+
+
+def test_new_questions_file_gives_one_draft_per_question_with_its_section(banque):
+    drafts = banque.read_new_questions(NEW_QUESTIONS, today=TODAY)
+    assert [d.n for d in drafts] == list(range(1, 21))
+    assert [d.variante.section for d in drafts] == [str(c) for c in range(1, 11) for _ in (0, 1)]
+
+
+def test_draft_takes_the_bold_proposition_as_correct_answer(banque):
+    drafts = banque.read_new_questions(NEW_QUESTIONS, today=TODAY)
+    assert [d.variante.correct for d in drafts][:8] == ['A', 'A', 'C', 'A', 'D', 'A', None, 'A']
+    assert [p.text for p in drafts[0].variante.props] == ['Réponse A', 'Réponse B', 'Réponse C', 'Réponse D']
+    assert drafts[0].variante.enonce.text == 'Texte de la question'
+    assert drafts[0].flags == [] and drafts[0].target is None
+
+
+def test_draft_whose_text_starts_with_an_identifier_targets_that_question(banque):
+    q7 = banque.read_new_questions(NEW_QUESTIONS, today=TODAY)[6]
+    assert q7.target == 'Ch4_Q33'
+    assert q7.variante.enonce.text == 'Texte de la question'
+    assert q7.flags == ['Pas d’étiquette de chapitre : rattachée à Ch4_Q33', 'Pas de réponse en gras']
+
+
+@pytest.mark.parametrize('today, year', [(date(2026, 12, 18), '2026-2027'), (date(2027, 3, 1), '2026-2027'),
+                                         (date(2027, 9, 1), '2027-2028')])
+def test_draft_year_defaults_to_the_current_academic_year(banque, today, year):
+    assert banque.read_new_questions(NEW_QUESTIONS, today=today)[0].variante.year == year
+
+
+def drafts_of(banque, *numbers):
+    drafts = banque.read_new_questions(NEW_QUESTIONS, today=TODAY)
+    return [drafts[n - 1] for n in numbers]
+
+
+def test_new_question_gets_the_next_free_number_in_its_section(imported):
+    assert imported.add_drafts(drafts_of(imported, 1, 2)) == ['Ch1_Q5', 'Ch1_Q6']
+    assert ids(imported.search())[:9] == ['Ch1_Q1a', 'Ch1_Q1b', 'Ch1_Q1c', 'Ch1_Q2a', 'Ch1_Q2b', 'Ch1_Q3', 'Ch1_Q4',
+                                         'Ch1_Q5', 'Ch1_Q6']
+    added = find(imported, 'Ch1_Q5')
+    assert (added.correct, added.year, added.enonce.text) == ('A', '2026-2027', 'Texte de la question')
+
+
+def test_attaching_a_second_variante_letters_both(imported):
+    [draft] = drafts_of(imported, 1)
+    draft.target = 'Ch1_Q3'
+    assert imported.add_drafts([draft]) == ['Ch1_Q3b']
+    assert [i for i in ids(imported.search()) if i.startswith('Ch1_Q3')] == ['Ch1_Q3a', 'Ch1_Q3b']
+
+
+def test_target_question_that_does_not_exist_yet_is_created_with_that_number(imported):
+    [q7] = drafts_of(imported, 7)
+    q7.variante.correct = 'B'
+    assert imported.add_drafts([q7]) == ['Ch4_Q33']
+
+
+def test_drafts_not_included_are_skipped(imported):
+    first, second = drafts_of(imported, 1, 2)
+    first.include = False
+    assert imported.add_drafts([first, second]) == ['Ch1_Q5']
+
+
+def test_a_draft_without_correct_answer_or_section_blocks_the_whole_import(imported):
+    before = ids(imported.search())
+    ok, q7 = drafts_of(imported, 1, 7)
+    with pytest.raises(ValueError, match='Q7'):
+        imported.add_drafts([ok, q7])
+    ok.variante.section = None
+    with pytest.raises(ValueError, match='Q1'):
+        imported.add_drafts([ok])
+    assert ids(imported.search()) == before
+
+
+def test_database_is_backed_up_before_drafts_are_added(imported, tmp_path):
+    imported.add_drafts(drafts_of(imported, 1))
+    backups = list((tmp_path / 'backups').glob('banque-*.sqlite'))
+    assert len(backups) == 1
+    assert 'Ch1_Q5' not in ids(Banque(backups[0]).search())
+
+
+@pytest.mark.parametrize('criteria, expected', [
+    (dict(section='2'), ['Ch2_Q1a', 'Ch2_Q1b', 'Ch2_Q2', 'Ch2_Q3']),
+    (dict(year='2022-2023'), ['Mix_Q1', 'Mix_Q2']),
+    (dict(unused=True), ['Ch1_Q1b', 'Ch1_Q2b', 'Ch1_Q3', 'Ch2_Q2', 'Ch6_Q30', 'Ch6-7-9_Q1a', 'Ch6-7-9_Q1b']),
+    (dict(section='1', unused=True), ['Ch1_Q1b', 'Ch1_Q2b', 'Ch1_Q3']),
+    (dict(has_image=True), ['Ch1_Q4', 'Ch2_Q3', 'Ch6_Q26', 'Ch6_Q30']),
+    (dict(identifier='ch2_q1'), ['Ch2_Q1a', 'Ch2_Q1b']),
+    (dict(uses='exam r'), ['Ch6_Q26', 'Mix_Q1', 'Mix_Q2']),
+    (dict(section='Mix', year='2020-2021'), ['Ch6_Q26', 'Ch6-7-9_Q1a', 'Ch6-7-9_Q1b']),
+])
+def test_search_combines_criteria(imported, criteria, expected):
+    assert ids(imported.search(**criteria)) == expected
+
+
+def test_search_finds_text_in_the_enonce_and_propositions(imported):
+    [draft] = drafts_of(imported, 1)
+    draft.variante.enonce.text = 'Qu’est-ce que la plasticité cérébrale ?'
+    draft.variante.props[2].text = 'Le stade des opérations formelles'
+    imported.add_drafts([draft])
+    assert ids(imported.search(text='PLASTICITÉ')) == ['Ch1_Q5']
+    assert ids(imported.search(text='opérations formelles')) == ['Ch1_Q5']
+
+
+def test_initial_import_over_existing_data_makes_a_backup_first(imported, tmp_path):
+    imported.import_database(DATABASE)
+    assert len(list((tmp_path / 'backups').glob('*.sqlite'))) == 1
+
+
+def test_editing_a_variante_saves_its_fields(imported):
+    v = find(imported, 'Ch2_Q2')
+    v.uses = 'Exam (01/2027)'
+    v.correct = 'D'
+    v.props[0].text = 'Nouvelle proposition'
+    imported.update(v)
+    saved = find(imported, 'Ch2_Q2')
+    assert (saved.uses, saved.correct, saved.props[0].text) == ('Exam (01/2027)', 'D', 'Nouvelle proposition')
+
+
+def test_editing_keeps_the_images(imported):
+    v = find(imported, 'Ch2_Q3')
+    v.year = '2026-2027'
+    imported.update(v)
+    assert len(find(imported, 'Ch2_Q3').enonce.images) == 1
+
+
+def test_deleting_a_variante_reletters_the_others(imported):
+    imported.delete(find(imported, 'Ch1_Q1b'))
+    assert [i for i in ids(imported.search()) if i.startswith('Ch1_Q1')] == ['Ch1_Q1a', 'Ch1_Q1b']
+    assert find(imported, 'Ch1_Q1b').year == '2021-2022' and find(imported, 'Ch1_Q1b').correct == 'A'
+
+
+def test_deleting_the_last_variante_removes_the_question(imported):
+    imported.delete(find(imported, 'Ch1_Q3'))
+    assert 'Ch1_Q3' not in ids(imported.search())
+    imported.delete(find(imported, 'Ch2_Q2'))
+    assert imported.add_drafts(drafts_of(imported, 3)) == ['Ch2_Q4']
+
+
+def test_question_whose_propositions_are_in_its_image_keeps_all_its_text_as_enonce(imported):
+    v = find(imported, 'Ch1_Q4')
+    assert v.enonce.text.startswith('Texte de la question')
+    assert len(v.enonce.images) == 1
+    assert [p.text for p in v.props] == ['', '', '', '']
+    assert v.correct == 'C'  # from the Corr column, as no Proposition is bold
+
+
+def test_row_without_name_takes_its_question_from_the_identifier_in_its_text(imported):
+    v = find(imported, 'Ch6_Q26')
+    assert v.enonce.text.startswith('Dans l’image ci-dessous est présenté un ensemble d’éléments.')
+    assert len(v.enonce.images) == 1
+    assert [p.text for p in v.props] == ['la compréhension/l’extension', 'l’extension/la compréhension',
+                                         'la transitivité/l’inclusion', 'l’inclusion/la transitivité']
+    assert (v.correct, v.year, v.uses) == ('A', '2020-2021', 'Exam R (06/2021)\nExam R (06/2022)')
+
+
+def test_empty_rows_and_repeated_headers_are_not_variantes(imported):
+    v = find(imported, 'Ch6_Q30')
+    assert [p.text for p in v.props] == ['réussite opératoire', 'intuition articulée', 'intuition simple',
+                                         'réussite préopératoire']
+    assert v.correct == 'A' and len(v.enonce.images) == 1
+
+
+def test_question_added_to_a_chapter_without_heading_is_still_exported(imported, tmp_path):
+    imported.add_drafts(drafts_of(imported, 5))  # chapter 3, absent from the sample's headings
+    exported = tmp_path / 'export.docx'
+    imported.export(exported)
+    again = Banque(tmp_path / 'again.sqlite')
+    again.import_database(exported)
+    assert 'Ch3_Q1' in ids(again.search(section='3'))
+    assert [key for key, _ in imported.sections()] == ['1', '2', '3', 'Mix']

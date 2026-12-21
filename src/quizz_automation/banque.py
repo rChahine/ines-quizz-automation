@@ -1,0 +1,192 @@
+"""The core: the single interface the UI and the tests use."""
+import json
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+from . import word
+from .model import Draft, Element, Problem, Variante
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sections (key TEXT PRIMARY KEY, title TEXT, pos INTEGER);
+CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY, section TEXT, linked TEXT, number INTEGER);
+CREATE TABLE IF NOT EXISTS variantes (
+    id INTEGER PRIMARY KEY, question_id INTEGER REFERENCES questions(id),
+    enonce TEXT, props TEXT, correct TEXT, year TEXT, uses TEXT, french TEXT);
+CREATE TABLE IF NOT EXISTS images (variante_id INTEGER, slot INTEGER, pos INTEGER, data BLOB);
+"""
+
+
+class Banque:
+    def __init__(self, db_path):
+        self.db_path = Path(db_path)
+        self.db = sqlite3.connect(self.db_path)
+        self.db.executescript(SCHEMA)
+
+    # ------------------------------------------------------------ import
+    def import_database(self, path) -> list[Problem]:
+        """Initial import: replaces the whole content with the Word database."""
+        parsed = word.read_database(path)
+        if self.db.execute('SELECT 1 FROM variantes LIMIT 1').fetchone():
+            self.backup()
+        with self.db:
+            for table in ('images', 'variantes', 'questions', 'sections', 'meta'):
+                self.db.execute(f'DELETE FROM {table}')
+            self.db.execute('INSERT INTO meta VALUES (?, ?)', ('title', parsed.title))
+            for pos, (key, title) in enumerate(parsed.sections):
+                self.db.execute('INSERT OR REPLACE INTO sections VALUES (?, ?, ?)', (key, title, pos))
+            for q in parsed.questions:
+                qid = self._insert_question(q.section, q.linked, q.number)
+                for v in q.variantes:
+                    self._insert_variante(qid, v)
+        return parsed.problems
+
+    def _insert_question(self, section, linked, number):
+        cur = self.db.execute('INSERT INTO questions (section, linked, number) VALUES (?, ?, ?)',
+                              (section, '-'.join(map(str, linked)), number))
+        return cur.lastrowid
+
+    def _insert_variante(self, question_id, v):
+        cur = self.db.execute(
+            'INSERT INTO variantes (question_id, enonce, props, correct, year, uses, french) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (question_id, v.enonce.text, json.dumps([p.text for p in v.props]), v.correct, v.year, v.uses, v.french))
+        self._write_images(cur.lastrowid, v)
+        v.id = cur.lastrowid
+        return cur.lastrowid
+
+    def _write_images(self, variante_id, v):
+        self.db.execute('DELETE FROM images WHERE variante_id = ?', (variante_id,))
+        for slot, element in enumerate([v.enonce, *v.props]):
+            for pos, data in enumerate(element.images):
+                self.db.execute('INSERT INTO images VALUES (?, ?, ?, ?)', (variante_id, slot, pos, data))
+
+    def read_new_questions(self, path, today=None) -> list[Draft]:
+        """Read a teacher's file into drafts to review; nothing is saved."""
+        return word.read_new_questions(path, academic_year(today or date.today()))
+
+    def add_drafts(self, drafts) -> list[str]:
+        """Save the included drafts, all or nothing, after a backup. Returns the new identifiers."""
+        drafts = [d for d in drafts if d.include]
+        for d in drafts:
+            if not d.variante.section:
+                raise ValueError(f'Q{d.n} : choisir une section')
+            if d.variante.correct not in ('A', 'B', 'C', 'D'):
+                raise ValueError(f'Q{d.n} : choisir la réponse correcte')
+        self.backup()
+        new_ids = []
+        with self.db:
+            for d in drafts:
+                v = d.variante
+                qid = self._find_question(d.target) if d.target else None
+                if qid is None:
+                    number = self._parse_number(d.target) if d.target else self._next_number(v.section, v.linked)
+                    qid = self._insert_question(v.section, v.linked, number)
+                new_ids.append(self._insert_variante(qid, v))
+        by_id = {v.id: v.identifier for v in self.all_variantes()}
+        return [by_id[i] for i in new_ids]
+
+    def update(self, v: Variante):
+        """Save the content of an existing Variante (Section and number are not changed here)."""
+        with self.db:
+            self.db.execute('UPDATE variantes SET enonce=?, props=?, correct=?, year=?, uses=?, french=? WHERE id=?',
+                            (v.enonce.text, json.dumps([p.text for p in v.props]), v.correct, v.year, v.uses,
+                             v.french, v.id))
+            self._write_images(v.id, v)
+
+    def delete(self, v: Variante):
+        """Remove a Variante; its Question goes too when it was the last one."""
+        with self.db:
+            qid = self.db.execute('SELECT question_id FROM variantes WHERE id = ?', (v.id,)).fetchone()[0]
+            self.db.execute('DELETE FROM images WHERE variante_id = ?', (v.id,))
+            self.db.execute('DELETE FROM variantes WHERE id = ?', (v.id,))
+            self.db.execute('DELETE FROM questions WHERE id = ? AND NOT EXISTS '
+                            '(SELECT 1 FROM variantes WHERE question_id = ?)', (qid, qid))
+
+    def _questions(self):
+        for qid, section, linked, number in self.db.execute('SELECT id, section, linked, number FROM questions'):
+            yield qid, Variante(section=section, linked=tuple(int(c) for c in linked.split('-') if c), number=number)
+
+    def _find_question(self, identifier):
+        return next((qid for qid, q in self._questions() if q.question == identifier), None)
+
+    @staticmethod
+    def _parse_number(identifier):
+        return int(identifier.rsplit('_Q', 1)[1])
+
+    def _next_number(self, section, linked):
+        same = [q.number for _, q in self._questions() if q.section == section and q.linked == tuple(linked)]
+        return max(same, default=0) + 1
+
+    def backup(self):
+        """Copy the database to backups/banque-<timestamp>.sqlite next to it."""
+        folder = self.db_path.parent / 'backups'
+        folder.mkdir(exist_ok=True)
+        target = sqlite3.connect(folder / f'banque-{datetime.now():%Y%m%d-%H%M%S-%f}.sqlite')
+        with target:
+            self.db.backup(target)
+        target.close()
+
+    # ------------------------------------------------------------ read
+    def all_variantes(self) -> list[Variante]:
+        """Every Variante in document order: Section order, then Question, then Variante creation order."""
+        rows = self.db.execute("""
+            SELECT v.id, q.id, q.section, q.linked, q.number, v.enonce, v.props, v.correct, v.year, v.uses, v.french
+            FROM variantes v JOIN questions q ON q.id = v.question_id
+            ORDER BY q.id, v.id""").fetchall()
+        rows.sort(key=lambda r: section_rank(r[2]))  # stable: keeps Question then Variante order
+        images = {}
+        for vid, slot, data in self.db.execute('SELECT variante_id, slot, data FROM images ORDER BY variante_id, slot, pos'):
+            images.setdefault((vid, slot), []).append(data)
+        counts = {}
+        for r in rows:
+            counts[r[1]] = counts.get(r[1], 0) + 1
+        seen = {}
+        out = []
+        for vid, qid, section, linked, number, enonce, props, correct, year, uses, french in rows:
+            seen[qid] = seen.get(qid, 0) + 1
+            out.append(Variante(
+                id=vid, section=section, linked=tuple(int(c) for c in linked.split('-') if c), number=number,
+                letter='abcdefghijklmnopqrstuvwxyz'[seen[qid] - 1] if counts[qid] > 1 else '',
+                enonce=Element(enonce, images.get((vid, 0), [])),
+                props=[Element(t, images.get((vid, i + 1), [])) for i, t in enumerate(json.loads(props))],
+                correct=correct, year=year, uses=uses, french=french))
+        return out
+
+    def search(self, text='', section=None, year=None, uses='', unused=False, has_image=False,
+               identifier='') -> list[Variante]:
+        """All criteria combine (AND); text matches are case-insensitive. Empty criteria are ignored."""
+        # shortcut: filters in Python over the whole bank, fine for a few thousand Variantes.
+        def keep(v):
+            content = ' '.join([v.enonce.text, *(p.text for p in v.props)]).casefold()
+            return ((not text or text.casefold() in content)
+                    and (not section or v.section == section)
+                    and (not year or v.year == year)
+                    and (not uses or uses.casefold() in v.uses.casefold())
+                    and (not unused or not v.uses.strip())
+                    and (not has_image or v.has_image)
+                    and (not identifier or v.identifier.casefold().startswith(identifier.casefold())))
+        return [v for v in self.all_variantes() if keep(v)]
+
+    def sections(self) -> list[tuple[str, str]]:
+        """Sections with a heading in the imported database, plus any Section holding questions without one
+        (title ''). Chapters in numeric order, then Mix."""
+        titles = dict(self.db.execute('SELECT key, title FROM sections'))
+        for (key,) in self.db.execute('SELECT DISTINCT section FROM questions'):
+            titles.setdefault(key, '')
+        return sorted(titles.items(), key=lambda kv: section_rank(kv[0]))
+
+    # ------------------------------------------------------------ export
+    def export(self, path):
+        title = (self.db.execute("SELECT value FROM meta WHERE key = 'title'").fetchone() or [''])[0]
+        word.write_database(path, title, self.sections(), self.all_variantes())
+
+
+def academic_year(today):
+    """September to August: 18/12/2026 -> '2026-2027'."""
+    start = today.year if today.month >= 9 else today.year - 1
+    return f'{start}-{start + 1}'
+
+
+def section_rank(key):
+    return (1, 0) if key == 'Mix' else (0, int(key))

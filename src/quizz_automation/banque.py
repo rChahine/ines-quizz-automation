@@ -87,12 +87,28 @@ class Banque:
         return [by_id[i] for i in new_ids]
 
     def update(self, v: Variante):
-        """Save the content of an existing Variante (Section and number are not changed here)."""
+        """Save an existing Variante (its Section is not changed here). The number belongs to the Question, so
+        its other Variantes follow; no other Question changes. A new number is saved after a backup."""
+        if not v.number or v.number < 1:
+            raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
+        qid, number = self._question_of(v)
+        if v.number != number:
+            self.backup()
         with self.db:
+            self.db.execute('UPDATE questions SET number=? WHERE id=?', (v.number, qid))
             self.db.execute('UPDATE variantes SET enonce=?, props=?, correct=?, year=?, uses=?, french=? WHERE id=?',
                             (v.enonce.text, json.dumps([p.text for p in v.props]), v.correct, v.year, v.uses,
                              v.french, v.id))
             self._write_images(v.id, v)
+
+    def number_conflict(self, v: Variante) -> bool:
+        """True when saving v would give its Question a new number that another Question already has."""
+        qid, number = self._question_of(v)
+        return v.number != number and any(q.question == v.question for other, q in self._questions() if other != qid)
+
+    def _question_of(self, v):
+        return self.db.execute('SELECT q.id, q.number FROM questions q JOIN variantes v ON v.question_id = q.id '
+                               'WHERE v.id = ?', (v.id,)).fetchone()
 
     def delete(self, v: Variante):
         """Remove a Variante; its Question goes too when it was the last one."""

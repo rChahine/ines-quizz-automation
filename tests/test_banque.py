@@ -217,6 +217,45 @@ def test_editing_keeps_the_images(imported):
     assert len(find(imported, 'Ch2_Q3').enonce.images) == 1
 
 
+def test_renumbering_changes_only_that_question(imported, tmp_path):
+    before = {v.id: v for v in imported.search()}
+    v = find(imported, 'Ch1_Q2b')
+    v.number = 9
+    assert not imported.number_conflict(v)
+    imported.update(v)
+    after = {v.id: v for v in imported.search()}
+    assert list(after) == list(before)
+    changed = {before[i].identifier: after[i].identifier for i in before if after[i] != before[i]}
+    assert changed == {'Ch1_Q2a': 'Ch1_Q9a', 'Ch1_Q2b': 'Ch1_Q9b'}
+    assert len(list((tmp_path / 'backups').glob('*.sqlite'))) == 1
+
+
+def test_number_conflict_is_reported_but_can_be_saved(imported):
+    other = find(imported, 'Ch1_Q4')
+    v = find(imported, 'Ch1_Q3')
+    assert not imported.number_conflict(v)
+    v.number = 4
+    assert imported.number_conflict(v)
+    imported.update(v)
+    assert ids(imported.search()).count('Ch1_Q4') == 2 and other in imported.search()
+    assert not imported.number_conflict(v)  # already saved: no new warning
+
+
+def test_same_number_in_another_section_or_linked_chapters_is_no_conflict(imported):
+    v = find(imported, 'Mix_Q2')
+    v.number = 26  # Ch6_Q26 is another name
+    assert not imported.number_conflict(v)
+
+
+@pytest.mark.parametrize('number', [None, 0, -1])
+def test_invalid_number_is_refused(imported, number):
+    v = find(imported, 'Ch1_Q3')
+    v.number = number
+    with pytest.raises(ValueError, match='numéro'):
+        imported.update(v)
+    assert 'Ch1_Q3' in ids(imported.search())
+
+
 def test_deleting_a_variante_reletters_the_others(imported):
     imported.delete(find(imported, 'Ch1_Q1b'))
     assert [i for i in ids(imported.search()) if i.startswith('Ch1_Q1')] == ['Ch1_Q1a', 'Ch1_Q1b']

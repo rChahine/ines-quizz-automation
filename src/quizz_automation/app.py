@@ -151,15 +151,41 @@ def index():
                         ui.label('Aucune variante. Importez la base depuis l’onglet Importer.').classes('text-slate-500')
                         return
                     ui.label(selected.identifier).classes('text-2xl font-light').mark('titre')
-                    variante_form(selected, body.refresh)
+
+                    def number_input():
+                        field = ui.number('Numéro', min=1, precision=0).bind_value(
+                            selected, 'number', forward=lambda n: int(n) if n else None).classes('w-32')
+                        if selected.letter:
+                            field.tooltip('S’applique à toutes les variantes de cette question')
+
+                    variante_form(selected, body.refresh, extra=number_input)
                     ui.textarea('Utilisations (une par ligne)').bind_value(selected, 'uses').classes('w-full').props(
                         'outlined autogrow')
                     with ui.row().classes('mt-2'):
-                        ui.button('Enregistrer', icon='save', on_click=lambda: (
-                            banque.update(selected), state.update(edit=None),
-                            ui.notify('Enregistré', type='positive'), body.refresh()))
+                        ui.button('Enregistrer', icon='save', on_click=lambda: save(selected))
                         ui.button('Supprimer', icon='delete', on_click=lambda: confirm_delete(selected)).props(
                             'outline color=negative')
+
+    def save(v):
+        def run():
+            try:
+                banque.update(v)
+            except ValueError as error:
+                ui.notify(str(error), type='negative')
+                return
+            state.update(edit=None)
+            ui.notify('Enregistré', type='positive')
+            body.refresh()
+
+        if not banque.number_conflict(v):
+            return run()
+        with ui.dialog() as dialog, ui.card():
+            ui.label(f'Une autre question {v.question} existe déjà. Enregistrer quand même ? '
+                     'L’autre question ne sera pas modifiée, mais les deux porteront le même numéro.')
+            with ui.row():
+                ui.button('Annuler', on_click=dialog.close).props('flat')
+                ui.button('Enregistrer quand même', color='negative', on_click=lambda: (dialog.close(), run()))
+        dialog.open()
 
     def confirm_delete(v):
         with ui.dialog() as dialog, ui.card():

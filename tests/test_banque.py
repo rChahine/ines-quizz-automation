@@ -256,6 +256,19 @@ def test_unsupported_image_is_refused(imported, data):
     assert v.enonce.images == []
 
 
+def test_jpeg_without_jfif_header_is_accepted_and_exported(imported, tmp_path):
+    # smallest JPEG structure python-docx reads: size (SOF0), start of scan, end of image; no JFIF/Exif segment
+    jpeg = bytes.fromhex('ffd8' 'ffc0000b080010001001011100' 'ffda0008010100003f00' '00' 'ffd9')
+    v = find(imported, 'Ch1_Q1b')
+    imported.add_image(v.enonce, jpeg)
+    imported.update(v)
+    imported.export(tmp_path / 'export.docx')
+    again = Banque(tmp_path / 'again.sqlite')
+    again.import_database(tmp_path / 'export.docx')
+    image, = find(again, 'Ch1_Q1b').enonce.images
+    assert image[6:10] == b'JFIF' and image.endswith(jpeg[2:])
+
+
 def with_extra(v, *texts):
     v.props += [Element(t) for t in texts]
     return v

@@ -53,10 +53,21 @@ def is_word_drawing(image: bytes):
     return image.startswith(b'<')
 
 
+JFIF_HEADER = b'\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00\x48\x00\x48\x00\x00'  # 72 dpi
+
+
+def _with_jpeg_header(data: bytes):
+    """python-docx rejects a valid JPEG that has no JFIF or Exif header: give it one. The pixels are untouched."""
+    # shortcut: a JPEG stored as RGB (rare, Adobe) may show wrong colours, convert it with Pillow if one turns up
+    if data.startswith(b'\xff\xd8\xff') and data[6:10] not in (b'JFIF', b'Exif'):
+        return data[:2] + JFIF_HEADER + data[2:]
+    return data
+
+
 def check_image(data: bytes):
     """Refuse what the export could not write back: python-docx must be able to read the image."""
     try:
-        kind = Image.from_blob(data).content_type
+        kind = Image.from_blob(_with_jpeg_header(data)).content_type
     except Exception:  # python-docx lets various errors through on a damaged file
         kind = None
     if kind not in ('image/png', 'image/jpeg'):
@@ -202,7 +213,7 @@ def _add_element(cell, element, prefix='', bold=False, first=False):
         if is_word_drawing(image):
             run._r.append(parse_xml(image))
         else:
-            run.add_picture(io.BytesIO(image), width=IMAGE_WIDTH)
+            run.add_picture(io.BytesIO(_with_jpeg_header(image)), width=IMAGE_WIDTH)
 
 
 def write_database(path, title, sections, variantes):

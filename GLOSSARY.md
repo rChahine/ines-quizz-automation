@@ -12,6 +12,10 @@ _Avoid_: Groupe, famille
 Une version concrète d'une question (`Ch1_Q1b`) : un énoncé, au moins quatre propositions, une réponse correcte, une année et des utilisations. Une question à variante unique n'a pas de lettre (`Ch1_Q3`).
 _Avoid_: Version, sous-question
 
+**Intitulé**:
+Le nom affiché d'une variante (`Ch1_Q1b`). Il est automatique tant que personne ne le modifie ; modifié à la main, c'est un texte libre, unique dans la banque, qui ne change plus tout seul. S'il commence par un chapitre ou Mix, la variante est rangée dans cette section.
+_Avoid_: Identifiant, nom, numéro
+
 **Section**:
 L'endroit où une question est rangée : un chapitre de 1 à 10, ou Mix.
 _Avoid_: Catégorie

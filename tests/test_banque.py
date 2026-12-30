@@ -327,43 +327,78 @@ def test_draft_with_an_added_proposition(imported):
     assert find(imported, identifier).correct == 'E'
 
 
-def test_renumbering_changes_only_that_question(imported, tmp_path):
-    before = {v.id: v for v in imported.search()}
-    v = find(imported, 'Ch1_Q2b')
-    v.number = 9
-    assert not imported.number_conflict(v)
-    imported.update(v)
-    after = {v.id: v for v in imported.search()}
-    assert list(after) == list(before)
-    changed = {before[i].identifier: after[i].identifier for i in before if after[i] != before[i]}
-    assert changed == {'Ch1_Q2a': 'Ch1_Q9a', 'Ch1_Q2b': 'Ch1_Q9b'}
+def rename(banque, old, new):
+    v = find(banque, old)
+    v.title = new
+    banque.update(v)
+
+
+def test_renaming_changes_only_that_variante(imported, tmp_path):
+    before = {v.id: v.identifier for v in imported.search()}
+    rename(imported, 'Ch1_Q1b', ' Ch1_Q9b ')
+    after = {v.id: v.identifier for v in imported.search()}
+    assert {before[i]: after[i] for i in before if after[i] != before[i]} == {'Ch1_Q1b': 'Ch1_Q9b'}
     assert len(list((tmp_path / 'backups').glob('*.sqlite'))) == 1
 
 
-def test_number_conflict_is_reported_but_can_be_saved(imported):
-    other = find(imported, 'Ch1_Q4')
-    v = find(imported, 'Ch1_Q3')
-    assert not imported.number_conflict(v)
-    v.number = 4
-    assert imported.number_conflict(v)
-    imported.update(v)
-    assert ids(imported.search()).count('Ch1_Q4') == 2 and other in imported.search()
-    assert not imported.number_conflict(v)  # already saved: no new warning
+def test_typed_title_is_free_and_never_changes_by_itself(imported):
+    rename(imported, 'Ch1_Q1c', 'Piaget, à revoir')
+    imported.delete(find(imported, 'Ch1_Q1a'))
+    assert ids(imported.search(section='1'))[:2] == ['Ch1_Q1a', 'Piaget, à revoir']
 
 
-def test_same_number_in_another_section_or_linked_chapters_is_no_conflict(imported):
-    v = find(imported, 'Mix_Q2')
-    v.number = 26  # Ch6_Q26 is another name
-    assert not imported.number_conflict(v)
+@pytest.mark.parametrize('title, section', [
+    ('Ch3_Q12', '3'), ('ch3_Q12', '3'), ('Mix_Q8', 'Mix'), ('Ch6-7_Q1', 'Mix'), ('Ch99_Q1', '1'), ('Chat', '1')])
+def test_title_moves_the_variante_to_the_section_it_names(imported, tmp_path, title, section):
+    rename(imported, 'Ch1_Q3', title)
+    assert find(imported, title).section == section
+    assert section in dict(imported.sections())
+    imported.export(tmp_path / 'export.docx')
+    [names] = [[c.text for c in t.columns[0].cells] for t in docx.Document(tmp_path / 'export.docx').tables
+               if title in [c.text for c in t.columns[0].cells]]
+    assert names[-1] == title or section == '1'
 
 
-@pytest.mark.parametrize('number', [None, 0, -1])
-def test_invalid_number_is_refused(imported, number):
-    v = find(imported, 'Ch1_Q3')
-    v.number = number
-    with pytest.raises(ValueError, match='numéro'):
-        imported.update(v)
-    assert 'Ch1_Q3' in ids(imported.search())
+def test_title_without_chapter_stays_in_the_current_section(imported):
+    rename(imported, 'Ch1_Q3', 'Ch3_Q12')
+    rename(imported, 'Ch3_Q12', 'Piaget')
+    assert find(imported, 'Piaget').section == '3'
+
+
+@pytest.mark.parametrize('title, message', [('Ch1_Q4', 'existe déjà'), ('ch1_q2A', 'existe déjà'), (' ', 'intitulé')])
+def test_taken_or_empty_title_is_refused(imported, title, message):
+    before = imported.search()
+    with pytest.raises(ValueError, match=message):
+        rename(imported, 'Ch1_Q3', title)
+    assert imported.search() == before
+
+
+def test_new_questions_take_typed_titles_into_account(imported):
+    rename(imported, 'Ch1_Q3', 'Ch3_Q12')
+    assert imported.next_number('3') == 13
+    with pytest.raises(ValueError, match='Ch3_Q12 existe déjà'):
+        imported.create(typed(section='3', number=12))
+    [d] = drafts_of(imported, 1)
+    d.target = 'Ch3_Q12'
+    with pytest.raises(ValueError, match='Ch3_Q12 existe déjà'):
+        imported.add_drafts([d])
+    imported.create(typed(number=3))  # the old name is free again
+    assert ids(imported.search()).count('Ch1_Q3') == 1
+
+
+def test_automatic_letters_skip_typed_titles(imported):
+    rename(imported, 'Ch1_Q3', 'Ch1_Q2c')
+    imported.create(typed(number=2))
+    names = ids(imported.search())
+    assert 'Ch1_Q2d' in names and len(set(names)) == len(names)
+
+
+def test_database_from_before_typed_titles_still_opens(imported):
+    before = imported.search()
+    for column in ('title', 'section'):
+        imported.db.execute(f'ALTER TABLE variantes DROP COLUMN {column}')
+    imported.db.commit()
+    assert Banque(imported.db_path).search() == before
 
 
 def typed(**changes):

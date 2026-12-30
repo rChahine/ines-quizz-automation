@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from string import ascii_uppercase as LETTERS  # of the Propositions
 
@@ -22,9 +23,12 @@ class Variante:
     uses: str = ''
     french: str = ''  # meaning undecided: stored and exported unchanged
     id: int | None = None
+    title: str | None = None  # Intitulé typed by hand, else the identifier is derived from the fields above
 
     @property
     def question(self):
+        if self.title is not None:
+            return re.sub(r'(?<=\d)[a-z]$', '', self.title)
         if self.section != 'Mix':
             prefix = f'Ch{self.section}'
         elif self.linked:
@@ -35,7 +39,7 @@ class Variante:
 
     @property
     def identifier(self):
-        return self.question + self.letter
+        return self.question + self.letter if self.title is None else self.title
 
     def remove_proposition(self, i):
         """The next Propositions move up one letter; the Réponse correcte follows its text, or is None if removed."""

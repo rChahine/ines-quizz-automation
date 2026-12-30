@@ -1,5 +1,6 @@
 """The core: the single interface the UI and the tests use."""
 import json
+import re
 import sqlite3
 from collections import Counter
 from datetime import date, datetime
@@ -24,6 +25,11 @@ class Banque:
         self.db_path = Path(db_path)
         self.db = sqlite3.connect(self.db_path)
         self.db.executescript(SCHEMA)
+        # Set only on a Variante whose Intitulé was typed by hand; missing from older databases
+        columns = [row[1] for row in self.db.execute('PRAGMA table_info(variantes)')]
+        for column in ('title', 'section'):
+            if column not in columns:
+                self.db.execute(f'ALTER TABLE variantes ADD COLUMN {column} TEXT')
 
     # ------------------------------------------------------------ import
     def import_database(self, path) -> list[Problem]:
@@ -83,6 +89,8 @@ class Banque:
                 v = d.variante
                 qid = self._find_question(d.target) if d.target else None
                 if qid is None:
+                    if d.target:
+                        self._refuse_typed_title(d.target)
                     number = self._parse_number(d.target) if d.target else self.next_number(v.section, v.linked)
                     qid = self._insert_question(v.section, v.linked, number)
                 new_ids.append(self._insert_variante(qid, v))
@@ -105,7 +113,10 @@ class Banque:
         if v.correct not in list(LETTERS[:len(v.props)]):
             raise ValueError('Choisir la réponse correcte')
         with self.db:
-            qid = self._find_question(v.question) or self._insert_question(v.section, v.linked, v.number)
+            qid = self._find_question(v.question)
+            if qid is None:
+                self._refuse_typed_title(v.question)
+                qid = self._insert_question(v.section, v.linked, v.number)
             return self._insert_variante(qid, v)
 
     def variante_count(self, v: Variante) -> int:
@@ -125,35 +136,53 @@ class Banque:
         enonce.images.append(data)
 
     def update(self, v: Variante):
-        """Save an existing Variante (its Section is not changed here). The number belongs to the Question, so
-        its other Variantes follow; no other Question changes. A new number or the loss of an image is saved after a backup."""
-        if not v.number or v.number < 1:
-            raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
+        """Save an existing Variante. A new title is kept as typed and changes no other Variante; it moves this one
+        to the Section it starts with, if any. A new title or the loss of an image is saved after a backup."""
+        renamed = False
+        if v.title is not None:
+            title = v.title.strip()
+            if not title:
+                raise ValueError('Remplir l’intitulé')
+            variantes = self.all_variantes()
+            current = next(other for other in variantes if other.id == v.id)
+            renamed = title != current.identifier
+            if renamed and any(other.identifier.casefold() == title.casefold() for other in variantes if other.id != v.id):
+                raise ValueError(f'L’intitulé {title} existe déjà')
         if letter := self._empty_extra(v):
             raise ValueError(f'Remplir la proposition {letter} ou la supprimer')
         # an imported Variante may have no Réponse correcte, but one that has it cannot lose it
         had_correct, = self.db.execute('SELECT correct FROM variantes WHERE id = ?', (v.id,)).fetchone()
         if had_correct and not v.correct:
             raise ValueError('Choisir la réponse correcte')
-        qid, number = self._question_of(v)
         stored = Counter(data for data, in self.db.execute('SELECT data FROM images WHERE variante_id = ?', (v.id,)))
-        if v.number != number or stored - Counter(i for e in [v.enonce, *v.props] for i in e.images):
+        if renamed or stored - Counter(i for e in [v.enonce, *v.props] for i in e.images):
             self.backup()
         with self.db:
-            self.db.execute('UPDATE questions SET number=? WHERE id=?', (v.number, qid))
+            if renamed:
+                self.db.execute('UPDATE variantes SET title=?, section=? WHERE id=?',
+                                (title, self._section_of(title) or current.section, v.id))
             self.db.execute('UPDATE variantes SET enonce=?, props=?, correct=?, year=?, uses=?, french=? WHERE id=?',
                             (v.enonce.text, json.dumps([p.text for p in v.props]), v.correct, v.year, v.uses,
                              v.french, v.id))
             self._write_images(v.id, v)
 
-    def number_conflict(self, v: Variante) -> bool:
-        """True when saving v would give its Question a new number that another Question already has."""
-        qid, number = self._question_of(v)
-        return v.number != number and any(q.question == v.question for other, q in self._questions() if other != qid)
+    def _section_of(self, title):
+        """The Section a title starts with (Ch3_Q12 -> 3, Ch6-7_Q1 -> Mix), or None."""
+        m = re.match(r'(?:Ch(\d+(?:-\d+)*)|Mix)(?![^\W_]|-)', title, re.I)
+        if not m:
+            return None
+        chapter = m.group(1)
+        if not chapter or '-' in chapter:
+            return 'Mix'
+        chapter = str(int(chapter))
+        return chapter if 1 <= int(chapter) <= 10 or chapter in dict(self.sections()) else None
 
-    def _question_of(self, v):
-        return self.db.execute('SELECT q.id, q.number FROM questions q JOIN variantes v ON v.question_id = q.id '
-                               'WHERE v.id = ?', (v.id,)).fetchone()
+    def _typed_titles(self):
+        return [title for title, in self.db.execute('SELECT title FROM variantes WHERE title IS NOT NULL')]
+
+    def _refuse_typed_title(self, identifier):
+        if identifier.casefold() in [title.casefold() for title in self._typed_titles()]:
+            raise ValueError(f'L’intitulé {identifier} existe déjà')
 
     def delete(self, v: Variante):
         """Remove a Variante; its Question goes too when it was the last one."""
@@ -169,7 +198,9 @@ class Banque:
             yield qid, Variante(section=section, linked=tuple(int(c) for c in linked.split('-') if c), number=number)
 
     def _find_question(self, identifier):
-        return next((qid for qid, q in self._questions() if q.question == identifier), None)
+        """A Question whose Variantes all have a typed title no longer goes by its own name."""
+        named = {qid for qid, in self.db.execute('SELECT question_id FROM variantes WHERE title IS NULL')}
+        return next((qid for qid, q in self._questions() if qid in named and q.question == identifier), None)
 
     @staticmethod
     def _parse_number(identifier):
@@ -177,6 +208,8 @@ class Banque:
 
     def next_number(self, section, linked=()) -> int:
         same = [q.number for _, q in self._questions() if q.section == section and q.linked == tuple(linked)]
+        name = re.compile(re.escape(Variante(section=section, linked=tuple(linked), number='').question) + r'(\d+)[a-z]?', re.I)
+        same += [int(m.group(1)) for m in map(name.fullmatch, self._typed_titles()) if m]
         return max(same, default=0) + 1
 
     def backup(self):
@@ -190,29 +223,37 @@ class Banque:
 
     # ------------------------------------------------------------ read
     def all_variantes(self) -> list[Variante]:
-        """Every Variante in document order: Section order, then Question, then Variante creation order."""
+        """Every Variante in document order: Section order, then Question, then Variante creation order. Those moved
+        by their title come last in their Section; one renamed inside a Question comes after the others."""
         rows = self.db.execute("""
-            SELECT v.id, q.id, q.section, q.linked, q.number, v.enonce, v.props, v.correct, v.year, v.uses, v.french
+            SELECT v.id, q.id, q.section, q.linked, q.number, v.enonce, v.props, v.correct, v.year, v.uses, v.french,
+                   v.title, v.section
             FROM variantes v JOIN questions q ON q.id = v.question_id
             ORDER BY q.id, v.id""").fetchall()
-        rows.sort(key=lambda r: section_rank(r[2]))  # stable: keeps Question then Variante order
         images = {}
         for vid, slot, data in self.db.execute('SELECT variante_id, slot, data FROM images ORDER BY variante_id, slot, pos'):
             images.setdefault((vid, slot), []).append(data)
         counts = {}
         for r in rows:
             counts[r[1]] = counts.get(r[1], 0) + 1
-        seen = {}
-        out = []
-        for vid, qid, section, linked, number, enonce, props, correct, year, uses, french in rows:
-            seen[qid] = seen.get(qid, 0) + 1
-            out.append(Variante(
-                id=vid, section=section, linked=tuple(int(c) for c in linked.split('-') if c), number=number,
-                letter='abcdefghijklmnopqrstuvwxyz'[seen[qid] - 1] if counts[qid] > 1 else '',
+        typed = {title.casefold() for title in self._typed_titles()}
+        free = {}  # next letter of each Question; a typed title keeps its place, so the other letters don't move
+        ranked = []
+        for vid, qid, section, linked, number, enonce, props, correct, year, uses, french, title, moved_to in rows:
+            v = Variante(
+                id=vid, section=moved_to or section, linked=tuple(int(c) for c in linked.split('-') if c), number=number,
+                title=title,
                 enonce=Element(enonce, images.get((vid, 0), [])),
                 props=[Element(t, images.get((vid, i + 1), [])) for i, t in enumerate(json.loads(props))],
-                correct=correct, year=year, uses=uses, french=french))
-        return out
+                correct=correct, year=year, uses=uses, french=french)
+            if title is None and (counts[qid] > 1 or v.question.casefold() in typed):
+                while (v.question + LETTERS[free.get(qid, 0)]).casefold() in typed:
+                    free[qid] = free.get(qid, 0) + 1
+                v.letter = LETTERS[free.get(qid, 0)].lower()
+            free[qid] = free.get(qid, 0) + 1
+            moved = v.section != section
+            ranked.append(((section_rank(v.section), moved, qid, title is not None), v))
+        return [v for _, v in sorted(ranked, key=lambda r: r[0])]  # stable: keeps the Variante order
 
     def search(self, text='', section=None, year=None, uses='', unused=False, has_image=False,
                identifier='') -> list[Variante]:
@@ -233,7 +274,8 @@ class Banque:
         """Sections with a heading in the imported database, plus any Section holding questions without one
         (title ''). Chapters in numeric order, then Mix."""
         titles = dict(self.db.execute('SELECT key, title FROM sections'))
-        for (key,) in self.db.execute('SELECT DISTINCT section FROM questions'):
+        for (key,) in self.db.execute('SELECT DISTINCT COALESCE(v.section, q.section) FROM variantes v '
+                                      'JOIN questions q ON q.id = v.question_id'):
             titles.setdefault(key, '')
         return sorted(titles.items(), key=lambda kv: section_rank(kv[0]))
 

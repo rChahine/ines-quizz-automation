@@ -9,7 +9,7 @@ Une famille de variantes rattachée à une section et identifiée par un numéro
 _Avoid_: Groupe, famille
 
 **Variante**:
-Une version concrète d'une question (`Ch1_Q1b`) : un énoncé, quatre propositions, une réponse correcte, une année et des utilisations. Une question à variante unique n'a pas de lettre (`Ch1_Q3`).
+Une version concrète d'une question (`Ch1_Q1b`) : un énoncé, au moins quatre propositions, une réponse correcte, une année et des utilisations. Une question à variante unique n'a pas de lettre (`Ch1_Q3`).
 _Avoid_: Version, sous-question
 
 **Section**:
@@ -23,7 +23,7 @@ Les chapitres couverts par une question de la section Mix ; ils forment son nom 
 Le contenu d'une variante qui pose la question : un texte (parfois une explication), suivi éventuellement d'une ou plusieurs images. Toutes les images d'une variante appartiennent à son énoncé.
 
 **Proposition**:
-L'une des quatre réponses possibles d'une variante (A à D) : un texte seul, jamais d'image.
+L'une des réponses possibles d'une variante (A à D, puis E, F… si on en ajoute) : un texte seul, jamais d'image.
 _Avoid_: Réponse, choix, option
 
 **Réponse correcte**:

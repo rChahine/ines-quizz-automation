@@ -6,7 +6,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from . import word
-from .model import Draft, Element, Problem, Variante
+from .model import LETTERS, Draft, Element, Problem, Variante
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -72,8 +72,10 @@ class Banque:
         for d in drafts:
             if not d.variante.section:
                 raise ValueError(f'Q{d.n} : choisir une section')
-            if d.variante.correct not in ('A', 'B', 'C', 'D'):
+            if d.variante.correct not in list(LETTERS[:len(d.variante.props)]):
                 raise ValueError(f'Q{d.n} : choisir la réponse correcte')
+            if letter := self._empty_extra(d.variante):
+                raise ValueError(f'Q{d.n} : remplir la proposition {letter} ou la supprimer')
         self.backup()
         new_ids = []
         with self.db:
@@ -87,6 +89,12 @@ class Banque:
         by_id = {v.id: v.identifier for v in self.all_variantes()}
         return [by_id[i] for i in new_ids]
 
+    @staticmethod
+    def _empty_extra(v):
+        """Letter of the first added Proposition (after D) left empty, unless A to D are too (all in the image)."""
+        if any(p.text.strip() for p in v.props[:4]):
+            return next((letter for letter, p in zip(LETTERS[4:], v.props[4:]) if not p.text.strip()), None)
+
     def add_image(self, enonce: Element, data: bytes):
         """Put a PNG/JPEG after the other images of an Énoncé; saved with its Variante."""
         word.check_image(data)
@@ -97,6 +105,12 @@ class Banque:
         its other Variantes follow; no other Question changes. A new number or the loss of an image is saved after a backup."""
         if not v.number or v.number < 1:
             raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
+        if letter := self._empty_extra(v):
+            raise ValueError(f'Remplir la proposition {letter} ou la supprimer')
+        # an imported Variante may have no Réponse correcte, but one that has it cannot lose it
+        had_correct, = self.db.execute('SELECT correct FROM variantes WHERE id = ?', (v.id,)).fetchone()
+        if had_correct and not v.correct:
+            raise ValueError('Choisir la réponse correcte')
         qid, number = self._question_of(v)
         stored = Counter(data for data, in self.db.execute('SELECT data FROM images WHERE variante_id = ?', (v.id,)))
         if v.number != number or stored - Counter(i for e in [v.enonce, *v.props] for i in e.images):

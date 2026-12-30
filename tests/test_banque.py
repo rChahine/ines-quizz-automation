@@ -1,9 +1,11 @@
 from datetime import date
 from pathlib import Path
 
+import docx
 import pytest
 
 from quizz_automation.banque import Banque
+from quizz_automation.model import Element
 
 SAMPLES = Path(__file__).resolve().parent.parent / 'samples'
 DATABASE = SAMPLES / 'current_database.docx'
@@ -252,6 +254,64 @@ def test_unsupported_image_is_refused(imported, data):
     with pytest.raises(ValueError, match='PNG et JPEG'):
         imported.add_image(v.enonce, data)
     assert v.enonce.images == []
+
+
+def with_extra(v, *texts):
+    v.props += [Element(t) for t in texts]
+    return v
+
+
+def test_added_propositions_are_saved_and_exported(imported, tmp_path):
+    v = with_extra(find(imported, 'Ch1_Q1b'), 'Réponse E', 'Réponse F')
+    v.correct = 'F'
+    imported.update(v)
+    saved = find(imported, 'Ch1_Q1b')
+    assert [p.text for p in saved.props][4:] == ['Réponse E', 'Réponse F'] and saved.correct == 'F'
+    assert len(find(imported, 'Ch1_Q1a').props) == 4
+    assert ids(imported.search(text='Réponse F')) == ['Ch1_Q1b']
+    imported.export(tmp_path / 'export.docx')
+    row = next(r for t in docx.Document(tmp_path / 'export.docx').tables for r in t.rows
+               if r.cells[1].text.startswith('Ch1_Q1b'))
+    assert [(p.text, bool(p.runs[0].bold)) for p in row.cells[1].paragraphs][-3:] == [
+        ('Réponse D', False), ('Réponse E', False), ('Réponse F', True)]
+    assert row.cells[2].text == 'F'
+
+
+@pytest.mark.parametrize('correct, after', [('A', 'A'), ('E', None), ('G', 'F'), (None, None)])
+def test_removing_a_proposition_moves_the_next_ones_up(imported, correct, after):
+    v = with_extra(find(imported, 'Ch1_Q3'), 'e', 'f', 'g')
+    v.correct = correct
+    v.remove_proposition(4)
+    assert [p.text for p in v.props][4:] == ['f', 'g']
+    assert v.correct == after
+
+
+def test_losing_the_correct_answer_is_refused(imported):
+    v = with_extra(find(imported, 'Ch1_Q3'), 'e')
+    v.correct = 'E'
+    imported.update(v)
+    v.remove_proposition(4)
+    with pytest.raises(ValueError, match='réponse correcte'):
+        imported.update(v)
+    assert find(imported, 'Ch1_Q3').correct == 'E'
+
+
+def test_empty_added_proposition_is_refused_unless_all_are_in_the_image(imported):
+    with pytest.raises(ValueError, match='proposition E'):
+        imported.update(with_extra(find(imported, 'Ch1_Q3'), ' '))
+    imported.update(with_extra(find(imported, 'Ch1_Q4'), ''))
+    assert len(find(imported, 'Ch1_Q4').props) == 5
+
+
+def test_draft_with_an_added_proposition(imported):
+    [d] = drafts_of(imported, 1)
+    with_extra(d.variante, '')
+    with pytest.raises(ValueError, match='Q1 : remplir la proposition E'):
+        imported.add_drafts([d])
+    d.variante.props[4].text = 'e'
+    d.variante.correct = 'E'
+    [identifier] = imported.add_drafts([d])
+    assert find(imported, identifier).correct == 'E'
 
 
 def test_renumbering_changes_only_that_question(imported, tmp_path):

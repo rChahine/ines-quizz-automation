@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from string import ascii_uppercase as LETTERS  # of the Propositions
 
 
 @dataclass
@@ -35,6 +36,14 @@ class Variante:
     @property
     def identifier(self):
         return self.question + self.letter
+
+    def remove_proposition(self, i):
+        """The next Propositions move up one letter; the Réponse correcte follows its text, or is None if removed."""
+        del self.props[i]
+        if self.correct == LETTERS[i]:
+            self.correct = None
+        elif self.correct in list(LETTERS[i + 1:]):
+            self.correct = LETTERS[LETTERS.index(self.correct) - 1]
 
     @property
     def has_image(self):

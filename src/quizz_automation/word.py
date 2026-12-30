@@ -13,12 +13,11 @@ from docx.shared import Cm, Twips
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-from .model import Draft, Element, Problem, Variante
+from .model import LETTERS, Draft, Element, Problem, Variante
 
 NAME = re.compile(r'^(?:Ch([\d-]+)|Mix)_Q(\d+)([a-z]?)$', re.I)
 IDENTIFIER_PREFIX = re.compile(r'^((?:Ch[\d-]+|Mix)_Q\d+[a-z]?)\s*:\s*(.*)$', re.I | re.S)
 CHAPTER_HEADING = re.compile(r'^Chapitre\s*(\d+)\s*:\s*(.*)$', re.I | re.S)
-LETTERS = 'ABCD'
 
 
 @dataclass
@@ -94,7 +93,7 @@ def split_question(paragraphs):
     split = len(blocks) >= 5
     enonce_blocks, prop_blocks = (blocks[:-4], blocks[-4:]) if split else (blocks, [])
     enonce = Element('\n'.join(b[0] for b in enonce_blocks), images)
-    props = [Element(b[0]) for b in prop_blocks] or [Element() for _ in LETTERS]
+    props = [Element(b[0]) for b in prop_blocks] or [Element() for _ in range(4)]
     bold = [LETTERS[i] for i, b in enumerate(prop_blocks) if b[2]]
     return enonce, props, (bold[0] if len(bold) == 1 else None), split
 

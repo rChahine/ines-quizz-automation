@@ -10,10 +10,9 @@ import webview
 from nicegui import app, ui
 
 from .banque import Banque
-from .model import Element
+from .model import LETTERS, Element
 from .word import is_word_drawing
 
-LETTERS = 'ABCD'
 DEFAULT_SECTIONS = [(str(n), '') for n in range(1, 11)] + [('Mix', '')]
 
 
@@ -101,7 +100,7 @@ def variante_form(v, refresh, extra=None):
         ui.input('Année').bind_value(v, 'year').classes('w-32')
     enonce_editor(v.enonce, refresh)
     ui.label('Propositions (cliquer la lettre de la bonne réponse)').classes('text-sm text-slate-500 mt-2')
-    for letter, p in zip(LETTERS, v.props):
+    for i, (letter, p) in enumerate(zip(LETTERS, v.props)):
         ok = v.correct == letter
         with ui.row().classes('w-full items-start no-wrap gap-3 rounded-lg px-3 py-2 '
                               + ('bg-green-100 ring-2 ring-green-500' if ok else 'bg-slate-50')):
@@ -111,6 +110,13 @@ def variante_form(v, refresh, extra=None):
                 'Bonne réponse' if ok else 'Choisir comme bonne réponse')
             with ui.column().classes('grow gap-1'):
                 ui.input().bind_value(p, 'text').classes('w-full').props('dense borderless')
+            if i >= 4:  # A to D always stay
+                ui.button(icon='delete', on_click=lambda i=i: (v.remove_proposition(i), refresh())).props(
+                    f'flat round dense color=negative aria-label="Supprimer la proposition {letter}"').tooltip(
+                    f'Supprimer la proposition {letter}')
+    if len(v.props) < len(LETTERS):
+        ui.button('Ajouter une proposition', icon='add', on_click=lambda: (
+            v.props.append(Element()), refresh())).props('outline')
 
 
 @ui.page('/')

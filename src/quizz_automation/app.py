@@ -372,6 +372,7 @@ def index():
                     linked_input(d.variante)
 
             variante_form(d.variante, body.refresh, extra=placement)
+            uses_input(d.variante)
             with ui.row().classes('w-full justify-between mt-4'):
                 ui.button('Précédent', icon='chevron_left', on_click=lambda: step(-1)).props('flat')
                 with ui.row():

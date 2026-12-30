@@ -60,6 +60,15 @@ document.addEventListener('paste', (e) => {
 </script>'''
 
 
+# Each refresh rebuilds the bank's list: remember how far it was scrolled, to put it back there.
+KEEP_LIST_SCROLL = '''<script>
+document.addEventListener('scroll', (e) => {
+  if (e.target.matches?.('.liste-banque > .q-splitter__before')) window.listScroll = e.target.scrollTop;
+}, true);
+</script>'''
+RESTORE_LIST_SCROLL = "document.querySelector('.liste-banque > .q-splitter__before').scrollTop = window.listScroll ?? 0"
+
+
 def enonce_editor(element: Element, refresh):
     async def add(e):
         try:
@@ -136,7 +145,7 @@ def index():
     state = dict(tab='Banque', sel=None, edit=None, new=None, scroll=False, drafts=[], i=0, problems=None,
                  f=dict(text='', section=None, year=None, unused=False, has_image=False))
 
-    ui.add_body_html(PASTE_IMAGE)
+    ui.add_body_html(PASTE_IMAGE + KEEP_LIST_SCROLL)
 
     def go(tab, **changes):
         state.update(tab=tab, new=None, **changes)
@@ -166,7 +175,8 @@ def index():
         found = banque.search(**state['f'])
         if state['sel'] not in [v.id for v in found]:
             state['sel'] = found[0].id if found else None
-        with ui.splitter(value=38).classes('w-full h-[calc(100vh-2rem)]') as s:
+        with ui.splitter(value=38).classes('liste-banque w-full h-[calc(100vh-2rem)]') as s:
+            ui.run_javascript(RESTORE_LIST_SCROLL)
             with s.before:
                 with ui.column().classes('w-full pr-4 gap-1'):
                     ui.button('Nouvelle question', icon='add', on_click=start_new).classes('w-full')

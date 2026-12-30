@@ -5,7 +5,7 @@ import docx
 import pytest
 
 from quizz_automation.banque import Banque
-from quizz_automation.model import Element
+from quizz_automation.model import Element, Variante
 
 SAMPLES = Path(__file__).resolve().parent.parent / 'samples'
 DATABASE = SAMPLES / 'current_database.docx'
@@ -364,6 +364,52 @@ def test_invalid_number_is_refused(imported, number):
     with pytest.raises(ValueError, match='numéro'):
         imported.update(v)
     assert 'Ch1_Q3' in ids(imported.search())
+
+
+def typed(**changes):
+    return Variante(**{**dict(section='1', number=50, enonce=Element('Énoncé'), correct='B', year='2026-2027',
+                              uses='Quiz', props=[Element(t) for t in 'wxyz']), **changes})
+
+
+def test_created_question_is_saved_with_its_fields(imported):
+    v = typed()
+    assert imported.variante_count(v) == 0
+    created_id = imported.create(v)
+    created = find(imported, 'Ch1_Q50')
+    assert created.id == created_id
+    assert (created.enonce.text, [p.text for p in created.props], created.correct, created.year, created.uses) == (
+        'Énoncé', list('wxyz'), 'B', '2026-2027', 'Quiz')
+    assert imported.next_number('1') == 51
+
+
+def test_creating_with_a_number_already_taken_adds_a_variante(imported):
+    imported.create(typed())
+    assert imported.variante_count(typed()) == 1
+    imported.create(typed(enonce=Element('Autre')))
+    assert find(imported, 'Ch1_Q50a').enonce.text == 'Énoncé'
+    assert find(imported, 'Ch1_Q50b').enonce.text == 'Autre'
+
+
+def test_created_mix_question_is_named_after_its_linked_chapters(imported):
+    imported.create(typed(section='Mix', linked=(6, 7)))
+    assert find(imported, 'Ch6-7_Q50').section == 'Mix'
+
+
+@pytest.mark.parametrize('changes', [
+    dict(section=None), dict(number=0), dict(section='Mix', linked=(6,)), dict(enonce=Element(' ')),
+    dict(props=[Element(t) for t in ('w', 'x', '', 'z')]), dict(props=[Element() for _ in range(4)]),
+    dict(correct=None), dict(correct='E')])
+def test_incomplete_question_is_not_created(imported, changes):
+    before = len(imported.all_variantes())
+    with pytest.raises(ValueError):
+        imported.create(typed(**changes))
+    assert len(imported.all_variantes()) == before
+
+
+def test_question_with_its_propositions_in_the_image_can_be_created(imported):
+    png = find(imported, 'Ch1_Q4').enonce.images[0]
+    imported.create(typed(enonce=Element('', [png]), props=[Element() for _ in range(4)]))
+    assert find(imported, 'Ch1_Q50').enonce.images == [png]
 
 
 def test_deleting_a_variante_reletters_the_others(imported):

@@ -83,11 +83,35 @@ class Banque:
                 v = d.variante
                 qid = self._find_question(d.target) if d.target else None
                 if qid is None:
-                    number = self._parse_number(d.target) if d.target else self._next_number(v.section, v.linked)
+                    number = self._parse_number(d.target) if d.target else self.next_number(v.section, v.linked)
                     qid = self._insert_question(v.section, v.linked, number)
                 new_ids.append(self._insert_variante(qid, v))
         by_id = {v.id: v.identifier for v in self.all_variantes()}
         return [by_id[i] for i in new_ids]
+
+    def create(self, v: Variante) -> int:
+        """Save a Variante typed by hand and return its id. It joins the Question that already has its number, if any."""
+        if not v.section:
+            raise ValueError('Choisir une section')
+        if len(v.linked) == 1:  # would be named like a question of that chapter
+            raise ValueError('Indiquer au moins deux chapitres liés, ou aucun')
+        if not v.number or v.number < 1:
+            raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
+        if not v.enonce.text.strip() and not v.enonce.images:
+            raise ValueError('Remplir l’énoncé ou ajouter une image')
+        empty = [letter for letter, p in zip(LETTERS, v.props) if not p.text.strip()]
+        if empty and not (v.enonce.images and len(empty) == len(v.props)):  # all empty: they are in the image
+            raise ValueError(f'Remplir la proposition {empty[0]}')
+        if v.correct not in list(LETTERS[:len(v.props)]):
+            raise ValueError('Choisir la réponse correcte')
+        with self.db:
+            qid = self._find_question(v.question) or self._insert_question(v.section, v.linked, v.number)
+            return self._insert_variante(qid, v)
+
+    def variante_count(self, v: Variante) -> int:
+        """How many Variantes the Question that v would join already has (0: v would be a new Question)."""
+        return self.db.execute('SELECT COUNT(*) FROM variantes WHERE question_id = ?',
+                               (self._find_question(v.question),)).fetchone()[0]
 
     @staticmethod
     def _empty_extra(v):
@@ -151,7 +175,7 @@ class Banque:
     def _parse_number(identifier):
         return int(identifier.rsplit('_Q', 1)[1])
 
-    def _next_number(self, section, linked):
+    def next_number(self, section, linked=()) -> int:
         same = [q.number for _, q in self._questions() if q.section == section and q.linked == tuple(linked)]
         return max(same, default=0) + 1
 

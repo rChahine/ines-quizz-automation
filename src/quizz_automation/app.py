@@ -3,14 +3,15 @@ import base64
 import os
 import sys
 import tempfile
+from datetime import date
 from multiprocessing import freeze_support
 from pathlib import Path
 
 import webview
 from nicegui import app, ui
 
-from .banque import Banque
-from .model import LETTERS, Element
+from .banque import Banque, academic_year
+from .model import LETTERS, Element, Variante
 from .word import is_word_drawing
 
 DEFAULT_SECTIONS = [(str(n), '') for n in range(1, 11)] + [('Mix', '')]
@@ -92,6 +93,16 @@ def enonce_editor(element: Element, refresh):
         ui.label('ou collez une capture avec Ctrl+V').classes('text-sm text-slate-500')
 
 
+def linked_input(v, on_change=lambda: None):
+    ui.input('Chapitres liés (ex. 6-7-9)', value='-'.join(map(str, v.linked)), on_change=lambda e: (
+        setattr(v, 'linked', tuple(int(c) for c in e.value.split('-') if c.strip().isdigit())),
+        on_change())).classes('w-44')
+
+
+def uses_input(v):
+    ui.textarea('Utilisations (une par ligne)').bind_value(v, 'uses').classes('w-full').props('outlined autogrow')
+
+
 def variante_form(v, refresh, extra=None):
     """Edit form shared by the bank and the draft review. Binds straight to the Variante."""
     with ui.row().classes('gap-4 items-end'):
@@ -121,14 +132,14 @@ def variante_form(v, refresh, extra=None):
 
 @ui.page('/')
 def index():
-    # edit = the Variante being edited, kept across refreshes so unsaved changes survive them
-    state = dict(tab='Banque', sel=None, edit=None, scroll=False, drafts=[], i=0, problems=None,
+    # edit = the Variante being edited, new = the one being created: kept across refreshes so unsaved changes survive
+    state = dict(tab='Banque', sel=None, edit=None, new=None, scroll=False, drafts=[], i=0, problems=None,
                  f=dict(text='', section=None, year=None, unused=False, has_image=False))
 
     ui.add_body_html(PASTE_IMAGE)
 
     def go(tab, **changes):
-        state.update(tab=tab, **changes)
+        state.update(tab=tab, new=None, **changes)
         body.refresh()
 
     with ui.left_drawer(value=True, bordered=True).props('width=96').classes('items-center gap-4 pt-6'):
@@ -158,17 +169,19 @@ def index():
         with ui.splitter(value=38).classes('w-full h-[calc(100vh-2rem)]') as s:
             with s.before:
                 with ui.column().classes('w-full pr-4 gap-1'):
+                    ui.button('Nouvelle question', icon='add', on_click=start_new).classes('w-full')
                     filters()
                     ui.label(f'{len(found)} variante(s)').classes('text-xs text-slate-500')
                     current = object()
                     for v in found:
+                        active = v.id == state['sel'] and not state['new']
                         if v.section != current:
                             current = v.section
                             ui.label(section_options().get(current, current)).classes(
                                 'text-xs uppercase text-slate-400 mt-3')
-                        with ui.button(on_click=lambda v=v: (state.update(sel=v.id), body.refresh())).props(
-                                'flat no-caps align=left ' + ('color=indigo' if v.id == state['sel'] else 'color=dark')
-                        ).classes('w-full ' + ('bg-indigo-50' if v.id == state['sel'] else '')) as item:
+                        with ui.button(on_click=lambda v=v: (state.update(sel=v.id, new=None), body.refresh())).props(
+                                'flat no-caps align=left ' + ('color=indigo' if active else 'color=dark')
+                        ).classes('w-full ' + ('bg-indigo-50' if active else '')) as item:
                             if v.id == state['sel'] and state['scroll']:
                                 state['scroll'] = False
                                 ui.run_javascript(
@@ -184,6 +197,8 @@ def index():
                                         if not v.uses.strip():
                                             ui.label('jamais utilisée').classes('text-amber-700')
             with s.after:
+                if state['new']:
+                    return new_view(state['new'])
                 selected = next((v for v in found if v.id == state['sel']), None)
                 if selected and state['edit'] and state['edit'].id == selected.id:
                     selected = state['edit']
@@ -201,12 +216,60 @@ def index():
                             field.tooltip('S’applique à toutes les variantes de cette question')
 
                     variante_form(selected, body.refresh, extra=number_input)
-                    ui.textarea('Utilisations (une par ligne)').bind_value(selected, 'uses').classes('w-full').props(
-                        'outlined autogrow')
+                    uses_input(selected)
                     with ui.row().classes('mt-2'):
                         ui.button('Enregistrer', icon='save', on_click=lambda: save(selected))
                         ui.button('Supprimer', icon='delete', on_click=lambda: confirm_delete(selected)).props(
                             'outline color=negative')
+
+    def start_new():
+        state.update(new=Variante(section=None, year=academic_year(date.today())))
+        body.refresh()
+
+    def new_view(v):
+        def placement():
+            def renumber():
+                number.value = banque.next_number(v.section, v.linked)
+                announce()
+
+            def on_section(e):
+                v.section, v.linked = e.value, ()
+                v.number = banque.next_number(v.section)
+                body.refresh()  # shows or hides the Chapitres liés
+
+            def on_number(e):
+                v.number = int(e.value) if e.value else 0
+                announce()
+
+            ui.select(section_options(), label='Section', value=v.section, on_change=on_section).classes('w-44')
+            if v.section == 'Mix':
+                linked_input(v, renumber)
+            number = ui.number('Numéro', value=v.number or None, min=1, precision=0, on_change=on_number).classes('w-32')
+
+        def announce():
+            count = banque.variante_count(v) if v.section and v.number else 0
+            renamed = f'elle deviendra {v.question}a, ' if count == 1 else ''
+            notice.text = f'{v.question} existe déjà : {renamed}celle-ci sera {v.question}{LETTERS[count].lower()}' if count else ''
+            notice.set_visibility(bool(count))
+
+        def create():
+            try:
+                variante_id = banque.create(v)
+            except ValueError as error:
+                ui.notify(str(error), type='negative')
+                return
+            ui.notify('Question créée', type='positive')
+            open_variante(variante_id)
+
+        with ui.column().classes('w-full pl-6 gap-2'):
+            ui.label('Nouvelle question').classes('text-2xl font-light').mark('titre')
+            notice = ui.label().classes('w-full bg-orange-50 text-orange-900 rounded px-3 py-2')
+            announce()
+            variante_form(v, body.refresh, extra=placement)
+            uses_input(v)
+            with ui.row().classes('mt-2'):
+                ui.button('Enregistrer', icon='save', on_click=create)
+                ui.button('Annuler', on_click=lambda: go('Banque')).props('flat')
 
     def save(v):
         def run():
@@ -296,9 +359,7 @@ def index():
                 ui.input('Rattacher à (ex. Ch4_Q33)').bind_value(d, 'target').classes('w-52').tooltip(
                     'Laisser vide pour créer une nouvelle question')
                 if d.variante.section == 'Mix':
-                    ui.input('Chapitres liés (ex. 6-7-9)', value='-'.join(map(str, d.variante.linked)),
-                             on_change=lambda e: setattr(d.variante, 'linked', tuple(
-                                 int(c) for c in e.value.split('-') if c.strip().isdigit()))).classes('w-44')
+                    linked_input(d.variante)
 
             variante_form(d.variante, body.refresh, extra=placement)
             with ui.row().classes('w-full justify-between mt-4'):
@@ -328,10 +389,10 @@ def index():
                 ui.label(f'{len(state["problems"])} problème(s) trouvé(s) lors de l’import').classes(
                     'text-lg font-semibold')
                 for p in state['problems']:
-                    ui.button(f'{p.identifier} : {p.message}', on_click=lambda p=p: open_problem(p.variante_id)).props(
+                    ui.button(f'{p.identifier} : {p.message}', on_click=lambda p=p: open_variante(p.variante_id)).props(
                         'flat no-caps align=left color=dark').classes('w-full bg-orange-50')
 
-    def open_problem(variante_id):
+    def open_variante(variante_id):
         state['f'].update(text='', section=None, year=None, unused=False, has_image=False)
         go('Banque', sel=variante_id, edit=None, scroll=True)
 

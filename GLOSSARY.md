@@ -32,3 +32,10 @@ La lettre de la proposition juste ; en gras dans les documents Word.
 **Utilisations**:
 Un texte libre unique qui liste où une variante a servi (`Quiz Ch1 (20-21)`, `Exam R (08/2023)`).
 _Avoid_: Usage, moment d'utilisation
+
+**Créer**:
+Ajouter à la banque une question saisie à la main, sans fichier.
+_Avoid_: Importer manuellement
+
+**Importer**:
+Lire des questions depuis un document Word pour les ajouter à la banque.

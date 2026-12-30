@@ -1,6 +1,7 @@
 """The core: the single interface the UI and the tests use."""
 import json
 import sqlite3
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
@@ -86,13 +87,19 @@ class Banque:
         by_id = {v.id: v.identifier for v in self.all_variantes()}
         return [by_id[i] for i in new_ids]
 
+    def add_image(self, enonce: Element, data: bytes):
+        """Put a PNG/JPEG after the other images of an Énoncé; saved with its Variante."""
+        word.check_image(data)
+        enonce.images.append(data)
+
     def update(self, v: Variante):
         """Save an existing Variante (its Section is not changed here). The number belongs to the Question, so
-        its other Variantes follow; no other Question changes. A new number is saved after a backup."""
+        its other Variantes follow; no other Question changes. A new number or the loss of an image is saved after a backup."""
         if not v.number or v.number < 1:
             raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
         qid, number = self._question_of(v)
-        if v.number != number:
+        stored = Counter(data for data, in self.db.execute('SELECT data FROM images WHERE variante_id = ?', (v.id,)))
+        if v.number != number or stored - Counter(i for e in [v.enonce, *v.props] for i in e.images):
             self.backup()
         with self.db:
             self.db.execute('UPDATE questions SET number=? WHERE id=?', (v.number, qid))

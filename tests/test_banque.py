@@ -217,6 +217,43 @@ def test_editing_keeps_the_images(imported):
     assert len(find(imported, 'Ch2_Q3').enonce.images) == 1
 
 
+def test_added_image_comes_last_and_only_on_that_variante(imported, tmp_path):
+    png = find(imported, 'Ch1_Q4').enonce.images[0]
+    v = find(imported, 'Ch1_Q1b')
+    imported.add_image(v.enonce, png)
+    assert not find(imported, 'Ch1_Q1b').has_image  # nothing is saved before update
+    imported.update(v)
+    assert find(imported, 'Ch1_Q1b').enonce.images == [png]
+    assert not find(imported, 'Ch1_Q1a').has_image
+    assert not (tmp_path / 'backups').exists()
+    v = find(imported, 'Ch2_Q3')
+    old = list(v.enonce.images)
+    imported.add_image(v.enonce, png)
+    imported.update(v)
+    assert find(imported, 'Ch2_Q3').enonce.images == [*old, png]
+    imported.export(tmp_path / 'export.docx')
+    again = Banque(tmp_path / 'again.sqlite')
+    again.import_database(tmp_path / 'export.docx')
+    assert find(again, 'Ch2_Q3').enonce.images == [*old, png]
+
+
+def test_removing_an_image_is_saved_after_a_backup(imported, tmp_path):
+    v = find(imported, 'Ch2_Q3')
+    v.enonce.images.clear()
+    imported.update(v)
+    assert not find(imported, 'Ch2_Q3').has_image
+    [backup] = (tmp_path / 'backups').glob('*.sqlite')
+    assert find(Banque(backup), 'Ch2_Q3').has_image
+
+
+@pytest.mark.parametrize('data', [b'', b'GIF89a' + bytes(20), b'RIFF0000WEBPVP8 ', b'\x89PNG\r\n\x1a\n', b'<svg/>'])
+def test_unsupported_image_is_refused(imported, data):
+    v = find(imported, 'Ch1_Q3')
+    with pytest.raises(ValueError, match='PNG et JPEG'):
+        imported.add_image(v.enonce, data)
+    assert v.enonce.images == []
+
+
 def test_renumbering_changes_only_that_question(imported, tmp_path):
     before = {v.id: v for v in imported.search()}
     v = find(imported, 'Ch1_Q2b')

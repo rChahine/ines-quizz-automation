@@ -48,15 +48,49 @@ async def saved_upload(e) -> Path:
     return path
 
 
-def element_editor(element: Element, label: str):
-    ui.textarea(label).bind_value(element, 'text').classes('w-full').props('outlined autogrow')
-    for image in element.images:
+# An image pasted anywhere goes through the upload of the open editor. Text wins: Word copies both.
+PASTE_IMAGE = '''<script>
+document.addEventListener('paste', (e) => {
+  const upload = document.querySelector('.ajout-image');
+  const images = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+  if (!upload || !images.length || e.clipboardData.getData('text/plain').trim()) return;
+  e.preventDefault();
+  getElement(upload).$refs.qRef.addFiles(images);
+});
+</script>'''
+
+
+def enonce_editor(element: Element, refresh):
+    async def add(e):
+        try:
+            banque.add_image(element, await e.file.read())
+        except ValueError as error:
+            ui.notify(str(error), type='negative', multi_line=True)
+        refresh()
+
+    def remove(pos):
+        del element.images[pos]
+        refresh()
+
+    ui.textarea('Énoncé').bind_value(element, 'text').classes('w-full').props('outlined autogrow')
+    for pos, image in enumerate(element.images):
         if is_word_drawing(image):
             with ui.row().classes('items-center gap-2 rounded border border-dashed px-4 py-3 text-slate-600'):
                 ui.icon('category')
                 ui.label('Dessin Word (formes) : non affichable ici, il sera repris tel quel dans l’export Word.')
         else:
-            ui.image(data_uri(image)).classes('w-full max-w-2xl rounded border')
+            with ui.row().classes('w-full items-start no-wrap gap-2'):
+                ui.image(data_uri(image)).classes('w-full max-w-2xl rounded border')
+                ui.button(icon='delete', on_click=lambda pos=pos: remove(pos)).props(
+                    'flat round color=negative aria-label="Supprimer l’image"').tooltip('Supprimer l’image')
+    upload = ui.upload(auto_upload=True, multiple=True, on_upload=add, on_rejected=lambda: ui.notify(
+        'Image refusée : seuls les fichiers PNG et JPEG sont acceptés.', type='negative')).props(
+        'accept=.png,.jpg,.jpeg').classes('ajout-image hidden')
+    with ui.row().classes('items-center gap-2'):
+        # opened in the browser itself: a file picker needs a direct click
+        ui.button('Ajouter une image', icon='add_photo_alternate').props('outline').on(
+            'click', js_handler=f'() => getElement({upload.id}).$refs.qRef.pickFiles()')
+        ui.label('ou collez une capture avec Ctrl+V').classes('text-sm text-slate-500')
 
 
 def variante_form(v, refresh, extra=None):
@@ -65,7 +99,7 @@ def variante_form(v, refresh, extra=None):
         if extra:
             extra()
         ui.input('Année').bind_value(v, 'year').classes('w-32')
-    element_editor(v.enonce, 'Énoncé')
+    enonce_editor(v.enonce, refresh)
     ui.label('Propositions (cliquer la lettre de la bonne réponse)').classes('text-sm text-slate-500 mt-2')
     for letter, p in zip(LETTERS, v.props):
         ok = v.correct == letter
@@ -84,6 +118,8 @@ def index():
     # edit = the Variante being edited, kept across refreshes so unsaved changes survive them
     state = dict(tab='Banque', sel=None, edit=None, scroll=False, drafts=[], i=0, problems=None,
                  f=dict(text='', section=None, year=None, unused=False, has_image=False))
+
+    ui.add_body_html(PASTE_IMAGE)
 
     def go(tab, **changes):
         state.update(tab=tab, **changes)

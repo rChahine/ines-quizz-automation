@@ -8,6 +8,7 @@ import docx
 from docx.oxml import parse_xml
 from lxml import etree
 from docx.enum.text import WD_COLOR_INDEX
+from docx.image.image import Image
 from docx.shared import Cm, Twips
 from docx.table import Table
 from docx.text.paragraph import Paragraph
@@ -51,6 +52,17 @@ def _images(paragraph):
 
 def is_word_drawing(image: bytes):
     return image.startswith(b'<')
+
+
+def check_image(data: bytes):
+    """Refuse what the export could not write back: python-docx must be able to read the image."""
+    try:
+        kind = Image.from_blob(data).content_type
+    except Exception:  # python-docx lets various errors through on a damaged file
+        kind = None
+    if kind not in ('image/png', 'image/jpeg'):
+        raise ValueError('Image refusée : seuls les fichiers PNG et JPEG lisibles par Word sont acceptés. '
+                         'Vous pouvez aussi coller une capture d’écran de l’image.')
 
 
 def _is_bold(paragraph):

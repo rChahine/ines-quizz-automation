@@ -2,10 +2,12 @@
 import io
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import docx
 from docx.oxml import parse_xml
+from docx.oxml.ns import qn
 from lxml import etree
 from docx.enum.text import WD_COLOR_INDEX
 from docx.image.image import Image
@@ -75,8 +77,14 @@ def check_image(data: bytes):
                          'Vous pouvez aussi coller une capture d’écran de l’image.')
 
 
-def _is_bold(paragraph):
-    runs = [r for r in paragraph.runs if r.text.strip()]
+def _is_bold(paragraph, start=0, end=None):
+    """Whether all the text is bold, or only its characters from start to end."""
+    runs, pos = [], 0
+    end = len(paragraph.text) if end is None else end
+    for r in paragraph.runs:
+        if r.text[max(0, start - pos):max(0, end - pos)].strip():
+            runs.append(r)
+        pos += len(r.text)
     return bool(runs) and all(r.bold for r in runs)
 
 
@@ -95,18 +103,112 @@ def _blocks(paragraphs):
     return blocks
 
 
+@lru_cache(maxsize=1)  # read once per document: a database has hundreds of lists
+def _lettered_levels(numbering_part):
+    """The (numId, level) of the Word lists numbered A), B), C)…"""
+    def lettered(parent):
+        """{level: whether it is lettered}"""
+        out = {}
+        for lvl in parent.iter(qn('w:lvl')):
+            level = int(lvl.get(qn('w:ilvl')))
+            number_format, text = (lvl.find(qn(tag)) for tag in ('w:numFmt', 'w:lvlText'))
+            out[level] = (number_format is not None and text is not None
+                          and number_format.get(qn('w:val')) in ('upperLetter', 'lowerLetter')
+                          and text.get(qn('w:val')) == f'%{level + 1})')
+        return out
+
+    numbering = numbering_part.element
+    abstract = {a.get(qn('w:abstractNumId')): lettered(a) for a in numbering.iter(qn('w:abstractNum'))}
+    return {(num.numId, level) for num in numbering.num_lst
+            for level, ok in {**abstract.get(str(num.abstractNumId.val), {}), **lettered(num)}.items() if ok}
+
+
+def _is_auto_lettered(paragraph):
+    """Whether Word itself numbers the paragraph A), B), C)…: these letters are not part of its text."""
+    sources = [paragraph._p]
+    style = paragraph.style
+    while style is not None:
+        sources.append(style.element)
+        style = style.base_style
+    num_pr = next((found[0] for found in (s.xpath('./w:pPr/w:numPr') for s in sources) if found), None)
+    if num_pr is None or num_pr.numId is None or not num_pr.numId.val:  # numId 0: numbering removed
+        return False
+    level = num_pr.ilvl.val if num_pr.ilvl is not None else 0
+    return (num_pr.numId.val, level) in _lettered_levels(paragraph.part.numbering_part)
+
+
+TYPED_LETTER = re.compile(r'\s*([A-Za-z])\)\s*')
+LETTERED_LINE = re.compile(r'^[^\S\n]*[A-Za-z]\)', re.M)
+
+
+def _pieces(paragraph):
+    """(start, end) of each part of a paragraph whose lines (Shift+Enter) start with a typed letter."""
+    starts = sorted({0, *(m.start() for m in LETTERED_LINE.finditer(paragraph.text))})
+    return zip(starts, [*starts[1:], len(paragraph.text)])
+
+
+def _split_lettered(paragraphs):
+    """Énoncé lines, [text, bold] of each Proposition and the problem found, read from the letters A) to Z), typed or
+    numbered by Word. Text without a letter continues the Proposition before it. No Proposition: no letter."""
+    enonce, props, lines = [], [], []  # lines: as written, since the first letter
+    enonce_bold = {}
+    problem = None
+    kept = 0  # empty numbered paragraphs at the end are stray ones
+    for p, start, end in ((p, *piece) for p in paragraphs for piece in _pieces(p)):
+        text, bold = p.text[start:end].strip(), _is_bold(p, start, end)
+        typed = TYPED_LETTER.match(p.text, start, end)
+        index = LETTERS.index(typed.group(1).upper()) if typed else None
+        if index == 0 and props:  # the letters start again: the first ones were a list inside the Énoncé
+            enonce += lines
+            props, lines, problem, kept = [], [], None, 0
+        if typed and index >= len(props):
+            missing = index - len(props)
+            if not props and 0 < missing < len(enonce):  # only the last letters are written: A) x is just x
+                props = [[t, enonce_bold[t]] for t in enonce[-missing:]]
+                lines, enonce = enonce[-missing:], enonce[:-missing]
+                problem = f'Propositions sans lettre : {", ".join(LETTERS[:missing])}'
+            else:
+                props += [['', False] for _ in range(missing)]
+            props.append([p.text[typed.end():end].strip(), _is_bold(p, typed.end(), end)])
+            kept = len(props)
+        # shortcut: takes the next letter instead of Word's own count, compute it if a list ever skips letters
+        elif not typed and len(props) < len(LETTERS) and (text or props or _images(p)) and _is_auto_lettered(p):
+            props.append([text, bold])
+            kept = len(props) if text else kept
+        elif text and props:
+            if typed:
+                problem = f'Lettre en double : {typed.group(1)}'
+            before, was_bold = props[-1]
+            props[-1] = [f'{before}\n{text}', was_bold] if before else [text, bold]
+            kept = len(props)
+        elif text:
+            enonce.append(text)
+            enonce_bold[text] = bold
+        if text and props:
+            lines.append(text)
+    return enonce, props[:kept], problem
+
+
 def split_question(paragraphs):
-    """Énoncé (all blocks but the last four), four Propositions and the bold letter (None if no single bold one).
-    Every image of the question belongs to the Énoncé, wherever it sits. With fewer than five text blocks the
-    Propositions are not written out (typically they are in the image): all the text is the Énoncé."""
-    blocks = [b for b in _blocks(paragraphs) if b[0]]
+    """Énoncé, Propositions (at least four), the bold letter (None if no single bold one) and the problem found, if any.
+    Without letters A), B)…, the last four blocks of text are the Propositions; with fewer than five blocks they are
+    not written out (typically they are in the image) and all the text is the Énoncé.
+    Every image of the question belongs to the Énoncé, wherever it sits."""
     images = [i for b in _blocks(paragraphs) for i in b[1]]
-    split = len(blocks) >= 5
-    enonce_blocks, prop_blocks = (blocks[:-4], blocks[-4:]) if split else (blocks, [])
-    enonce = Element('\n'.join(b[0] for b in enonce_blocks), images)
-    props = [Element(b[0]) for b in prop_blocks] or [Element() for _ in range(4)]
-    bold = [LETTERS[i] for i, b in enumerate(prop_blocks) if b[2]]
-    return enonce, props, (bold[0] if len(bold) == 1 else None), split
+    enonce, props, problem = _split_lettered(paragraphs)
+    lettered = bool(props)
+    if not lettered:
+        blocks = [b for b in _blocks(paragraphs) if b[0]]
+        split = len(blocks) - 4 if len(blocks) >= 5 else len(blocks)
+        enonce = [b[0] for b in blocks[:split]]
+        props = [[b[0], b[2]] for b in blocks[split:]]
+    props += [['', False] for _ in range(4 - len(props))]
+    empty = [letter for letter, (text, _) in zip(LETTERS, props) if not text]
+    if empty and not (images and len(empty) == len(props)):
+        problem = f'Propositions vides : {", ".join(empty)}' if lettered else 'Moins de quatre propositions'
+    bold = [letter for letter, (_, is_bold) in zip(LETTERS, props) if is_bold]
+    return (Element('\n'.join(enonce), images), [Element(text) for text, _ in props],
+            bold[0] if len(bold) == 1 else None, problem)
 
 
 def _body_items(document):
@@ -173,7 +275,7 @@ def _new_question(name, section, problems):
 
 def _read_variante(cells, question, problems):
     paragraphs = cells[1].paragraphs
-    enonce, props, bold, complete = split_question(paragraphs)
+    enonce, props, bold, problem = split_question(paragraphs)
     m = IDENTIFIER_PREFIX.match(enonce.text)
     written_id = m.group(1) if m else None
     if m:
@@ -187,8 +289,8 @@ def _read_variante(cells, question, problems):
     label = written_id or question_id
     if written_id and NAME.match(written_id) and NAME.match(written_id).group(2) != str(question.number):
         problems.append(Problem(label, variante=v, message=f'L’identifiant {written_id} est rangé sous la question {question_id}'))
-    if not complete and not enonce.images:
-        problems.append(Problem(label, variante=v, message='Moins de quatre propositions'))
+    if problem:
+        problems.append(Problem(label, variante=v, message=problem))
     if bold and corr and bold != corr:
         problems.append(Problem(label, variante=v, message=f'Colonne Corr ({corr}) différente de la réponse en gras ({bold}) : le gras est retenu'))
     if not v.correct:
@@ -239,7 +341,9 @@ def _write_table(d, rows):
         cell = t.cell(r, 1)
         _add_element(cell, v.enonce, prefix=f'{v.identifier} : ', first=True)
         for letter, prop in zip(LETTERS, v.props):
-            _add_element(cell, prop, bold=v.correct == letter)
+            typed = TYPED_LETTER.match(prop.text)  # texts imported before letters were read may still have theirs
+            prefix = f'{letter}) ' if prop.text and not (typed and typed.group(1).upper() == letter) else ''
+            _add_element(cell, prop, prefix=prefix, bold=v.correct == letter)
         t.cell(r, 2).text = v.correct or ''
         t.cell(r, 3).text = v.french
         t.cell(r, 4).text = v.year
@@ -279,7 +383,7 @@ def _read_draft(n, paragraphs, year):
     if tag:
         section = tag.group(1)
         paragraphs = paragraphs[paragraphs.index(texts[0]) + 1:]
-    enonce, props, bold, complete = split_question(paragraphs)
+    enonce, props, bold, problem = split_question(paragraphs)
     prefix = IDENTIFIER_PREFIX.match(enonce.text)
     if prefix:
         enonce.text = prefix.group(2).strip()
@@ -288,8 +392,8 @@ def _read_draft(n, paragraphs, year):
         section = section or (chapters if chapters and '-' not in chapters else 'Mix')
     if not tag:
         flags.append(f'Pas d’étiquette de chapitre : rattachée à {target}' if target else 'Pas d’étiquette de chapitre')
-    if not complete and not enonce.images:
-        flags.append('Moins de quatre propositions')
+    if problem:
+        flags.append(problem)
     if not bold:
         flags.append('Pas de réponse en gras')
     v = Variante(section=section, enonce=enonce, props=props,

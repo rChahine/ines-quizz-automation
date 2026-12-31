@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
@@ -286,8 +287,11 @@ def test_added_propositions_are_saved_and_exported(imported, tmp_path):
     row = next(r for t in docx.Document(tmp_path / 'export.docx').tables for r in t.rows
                if r.cells[1].text.startswith('Ch1_Q1b'))
     assert [(p.text, bool(p.runs[0].bold)) for p in row.cells[1].paragraphs][-3:] == [
-        ('Réponse D', False), ('Réponse E', False), ('Réponse F', True)]
+        ('D) Réponse D', False), ('E) Réponse E', False), ('F) Réponse F', True)]
     assert row.cells[2].text == 'F'
+    again = Banque(tmp_path / 'again.sqlite')
+    again.import_database(tmp_path / 'export.docx')
+    assert without_ids(again.search()) == without_ids(imported.search())
 
 
 @pytest.mark.parametrize('correct, after', [('A', 'A'), ('E', None), ('G', 'F'), (None, None)])
@@ -492,3 +496,66 @@ def test_question_added_to_a_chapter_without_heading_is_still_exported(imported,
     again.import_database(exported)
     assert 'Ch3_Q1' in ids(again.search(section='3'))
     assert [key for key, _ in imported.sections()] == ['1', '2', '3', 'Mix']
+
+
+def draft_from(banque, tmp_path, *lines, auto=()):
+    """The draft read from one question; a line is a text or (text, bold); auto: lines lettered A) by Word itself."""
+    d = docx.Document(DATABASE)
+    num_pr = next(p._p.pPr.numPr for p in d.tables[0].cell(1, 1).paragraphs if p._p.pPr.numPr is not None)
+    d.add_paragraph('Q1')
+    d.add_paragraph('newQ chap 1')
+    for line in lines:
+        text, bold = line if isinstance(line, tuple) else (line, False)
+        p = d.add_paragraph()
+        letter = text[:3] if text[1:3] == ') ' else ''
+        p.add_run(letter)  # the letter itself is not bold
+        p.add_run(text[len(letter):]).bold = bold
+        if text in auto:
+            p._p.get_or_add_pPr().append(deepcopy(num_pr))
+    d.save(tmp_path / 'new.docx')
+    [draft] = banque.read_new_questions(tmp_path / 'new.docx', today=TODAY)
+    return draft
+
+
+@pytest.mark.parametrize('lines, auto, enonce, props, correct, flags', [
+    (['Texte', 'suite', 'A) a', 'B) b', 'C) c', 'D) d', ('E) e', True)], '', 'Texte\nsuite', 'abcde', 'E', []),
+    (['Texte', 'a', 'b', 'c', 'd', ('e', True)], 'abcde', 'Texte', 'abcde', 'E', []),
+    (['Texte', 'a', 'b', 'c', ('d) d', True)], 'abc', 'Texte', 'abcd', 'D', []),
+    (['Texte', 'A) a', ('B) b', True), 'suite', 'C) c', 'D) d'], '', 'Texte', ['a', 'b\nsuite', 'c', 'd'], 'B', []),
+    (['Texte', ('A) a', True), 'B) b', 'D) d'], '', 'Texte', ['a', 'b', '', 'd'], 'A', ['Propositions vides : C']),
+    (['Texte', ('A) a', True), 'B) b', 'C) c'], '', 'Texte', ['a', 'b', 'c', ''], 'A', ['Propositions vides : D']),
+    (['Texte', 'a) x', 'b) y', 'Alors ?', 'A) a', 'B) b', 'C) c', ('D) d', True)], '',
+     'Texte\na) x\nb) y\nAlors ?', 'abcd', 'D', []),
+    (['Texte', 'a', ('b', True), 'c', 'D) d'], '', 'Texte', 'abcd', 'B', ['Propositions sans lettre : A, B, C']),
+    (['Texte', ('A) a', True), 'B) b', 'C) c', 'D) d', 'D) e'], '', 'Texte', ['a', 'b', 'c', 'd\nD) e'], 'A',
+     ['Lettre en double : D']),
+    (['Texte\nA) a\nB) b\nC) c', ('D) d\nsuite', True)], '', 'Texte', ['a', 'b', 'c', 'd\nsuite'], 'D', []),
+])
+def test_propositions_are_read_from_their_letters(banque, tmp_path, lines, auto, enonce, props, correct, flags):
+    d = draft_from(banque, tmp_path, *lines, auto=auto)
+    assert d.variante.enonce.text == enonce
+    assert [p.text for p in d.variante.props] == list(props)
+    assert (d.variante.correct, d.flags) == (correct, flags)
+
+
+def test_draft_with_a_missing_proposition_is_refused(imported, tmp_path):
+    d = draft_from(imported, tmp_path, 'Texte', ('A) a', True), 'B) b', 'D) d')
+    with pytest.raises(ValueError, match='Q1 : remplir la proposition C$'):
+        imported.add_drafts([d])
+
+
+def test_emptying_a_proposition_is_refused(imported):
+    v = find(imported, 'Ch1_Q3')
+    v.props[1].text = ' '
+    with pytest.raises(ValueError, match='Remplir la proposition B$'):
+        imported.update(v)
+
+
+def test_letter_already_in_the_text_is_not_exported_twice(imported, tmp_path):
+    v = find(imported, 'Ch1_Q3')
+    v.props[3].text = 'd) Réponse D'
+    imported.update(v)
+    imported.export(tmp_path / 'export.docx')
+    again = Banque(tmp_path / 'again.sqlite')
+    again.import_database(tmp_path / 'export.docx')
+    assert [p.text for p in find(again, 'Ch1_Q3').props] == ['Réponse A', 'Réponse B', 'Réponse C', 'Réponse D']

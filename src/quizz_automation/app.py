@@ -129,7 +129,7 @@ def variante_form(v, refresh, extra=None):
                 'round dense unelevated ' + ('color=green' if ok else 'outline color=grey')).tooltip(
                 'Bonne réponse' if ok else 'Choisir comme bonne réponse')
             with ui.column().classes('grow gap-1'):
-                ui.input().bind_value(p, 'text').classes('w-full').props('dense borderless')
+                ui.textarea().bind_value(p, 'text').classes('w-full').props('dense borderless autogrow rows=1')
             if i >= 4:  # A to D always stay
                 ui.button(icon='delete', on_click=lambda i=i: (v.remove_proposition(i), refresh())).props(
                     f'flat round dense color=negative aria-label="Supprimer la proposition {letter}"').tooltip(

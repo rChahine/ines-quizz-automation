@@ -27,7 +27,7 @@ Les chapitres couverts par une question de la section Mix ; ils forment son nom 
 Le contenu d'une variante qui pose la question : un texte (parfois une explication), suivi éventuellement d'une ou plusieurs images. Toutes les images d'une variante appartiennent à son énoncé.
 
 **Proposition**:
-L'une des réponses possibles d'une variante (A à D, puis E, F… si on en ajoute) : un texte seul, jamais d'image.
+L'une des réponses possibles d'une variante (A à D, puis E, F… s'il y en a plus) : un texte seul, jamais d'image. Sa lettre dit sa place et ne fait pas partie du texte.
 _Avoid_: Réponse, choix, option
 
 **Réponse correcte**:

@@ -80,8 +80,8 @@ class Banque:
                 raise ValueError(f'Q{d.n} : choisir une section')
             if d.variante.correct not in list(LETTERS[:len(d.variante.props)]):
                 raise ValueError(f'Q{d.n} : choisir la réponse correcte')
-            if letter := self._empty_extra(d.variante):
-                raise ValueError(f'Q{d.n} : remplir la proposition {letter} ou la supprimer')
+            if todo := self._empty_proposition(d.variante):
+                raise ValueError(f'Q{d.n} : {todo}')
         self.backup()
         new_ids = []
         with self.db:
@@ -107,9 +107,8 @@ class Banque:
             raise ValueError('Le numéro de la question doit être un entier supérieur à 0')
         if not v.enonce.text.strip() and not v.enonce.images:
             raise ValueError('Remplir l’énoncé ou ajouter une image')
-        empty = [letter for letter, p in zip(LETTERS, v.props) if not p.text.strip()]
-        if empty and not (v.enonce.images and len(empty) == len(v.props)):  # all empty: they are in the image
-            raise ValueError(f'Remplir la proposition {empty[0]}')
+        if todo := self._empty_proposition(v):
+            raise ValueError(todo[0].upper() + todo[1:])
         if v.correct not in list(LETTERS[:len(v.props)]):
             raise ValueError('Choisir la réponse correcte')
         with self.db:
@@ -125,10 +124,11 @@ class Banque:
                                (self._find_question(v.question),)).fetchone()[0]
 
     @staticmethod
-    def _empty_extra(v):
-        """Letter of the first added Proposition (after D) left empty, unless A to D are too (all in the image)."""
-        if any(p.text.strip() for p in v.props[:4]):
-            return next((letter for letter, p in zip(LETTERS[4:], v.props[4:]) if not p.text.strip()), None)
+    def _empty_proposition(v):
+        """What to do about the first empty Proposition, or None. All may be empty: they are in the image."""
+        empty = [letter for letter, p in zip(LETTERS, v.props) if not p.text.strip()]
+        if empty and not (v.has_image and len(empty) == len(v.props)):
+            return f'remplir la proposition {empty[0]}' + (' ou la supprimer' if empty[0] > 'D' else '')
 
     def add_image(self, enonce: Element, data: bytes):
         """Put a PNG/JPEG after the other images of an Énoncé; saved with its Variante."""
@@ -148,8 +148,8 @@ class Banque:
             renamed = title != current.identifier
             if renamed and any(other.identifier.casefold() == title.casefold() for other in variantes if other.id != v.id):
                 raise ValueError(f'L’intitulé {title} existe déjà')
-        if letter := self._empty_extra(v):
-            raise ValueError(f'Remplir la proposition {letter} ou la supprimer')
+        if todo := self._empty_proposition(v):
+            raise ValueError(todo[0].upper() + todo[1:])
         # an imported Variante may have no Réponse correcte, but one that has it cannot lose it
         had_correct, = self.db.execute('SELECT correct FROM variantes WHERE id = ?', (v.id,)).fetchone()
         if had_correct and not v.correct:

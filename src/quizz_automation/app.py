@@ -1,6 +1,7 @@
 """The NiceGUI interface: a thin layer over Banque."""
 import base64
 import os
+import sqlite3
 import sys
 import tempfile
 from datetime import date
@@ -8,9 +9,9 @@ from multiprocessing import freeze_support
 from pathlib import Path
 
 import webview
-from nicegui import app, ui
+from nicegui import app, run, ui
 
-from .banque import Banque, academic_year
+from .banque import FILE_NAME, Banque, academic_year, copy_bank, count_variantes, retire_bank
 from .model import LETTERS, Element, Variante
 from .word import is_word_drawing
 
@@ -27,7 +28,13 @@ def data_dir() -> Path:
     return folder
 
 
-banque: Banque | None = None
+def last_folder() -> Path:
+    """The Dossier de travail of the last launch; before the first choice, where the bank always used to be."""
+    note = data_dir() / 'dossier.txt'
+    return Path(note.read_text(encoding='utf-8')) if note.exists() else data_dir()
+
+
+banque: Banque | None = None  # None until the Dossier de travail is chosen
 
 
 def section_options():
@@ -139,8 +146,98 @@ def variante_form(v, refresh, extra=None):
             v.props.append(Element()), refresh())).props('outline')
 
 
+def folder_view():
+    """Asked at every launch: which Dossier de travail to use."""
+    last = last_folder()
+    try:
+        last_count = count_variantes(last)
+    except ValueError:
+        last_count = None
+
+    async def open_folder(folder, copy=False):
+        global banque
+        opening.props('loading')
+        try:
+            if banque is None:  # else already opened from another tab
+                if copy:
+                    await run.io_bound(copy_bank, last, folder)
+                opened = Banque(folder / FILE_NAME)
+                (data_dir() / 'dossier.txt').write_text(str(folder), encoding='utf-8')
+                banque = opened
+                if copy:
+                    try:
+                        retire_bank(last)
+                    except OSError:  # only its name is misleading: the copy is in use
+                        ui.notify(f'L’ancienne banque n’a pas pu être renommée dans {last}', type='warning')
+            ui.navigate.to('/')
+        except (OSError, ValueError, sqlite3.Error) as error:
+            ui.notify(f'Dossier non ouvert : {error}', type='negative', multi_line=True)
+        finally:
+            opening.props(remove='loading')
+
+    def confirm(message, action, folder, copy=False):
+        async def accept():
+            dialog.close()
+            await open_folder(folder, copy)
+
+        with ui.dialog() as dialog, ui.card():
+            ui.label(message).classes('whitespace-pre-line break-words')
+            with ui.row():
+                ui.button('Annuler', on_click=dialog.close).props('flat')
+                ui.button(action, on_click=accept)
+        dialog.open()
+
+    async def submit():
+        typed = (field.value or '').strip().strip('"')  # Windows copies a path between quotes
+        folder = Path(typed)
+        if not typed or not folder.is_absolute() or not folder.is_dir():
+            ui.notify('Dossier introuvable : indiquer le chemin complet d’un dossier existant', type='negative')
+            return
+        folder = folder.resolve()
+        try:
+            count = count_variantes(folder)
+        except ValueError as error:
+            ui.notify(str(error), type='negative', multi_line=True)
+            return
+        if count is not None and folder == last.resolve():
+            await open_folder(folder)
+        elif count is not None:
+            before = 'introuvable' if last_count is None else f'{last_count} variante(s)'
+            confirm(f'Ce dossier contient déjà une banque : {count} variante(s).\n'
+                    f'Dernière banque utilisée, dans {last} : {before}.\n'
+                    'Ouvrir celle de ce dossier ? Aucune des deux n’est modifiée.', 'Ouvrir', folder)
+        elif last_count is not None:
+            confirm(f'Ce dossier ne contient pas de banque.\nCopier ici la banque actuelle ({last_count} variante(s)) '
+                    f'et ses sauvegardes ?\nL’ancienne reste dans {last}, renommée « banque-ancienne ».',
+                    'Copier et ouvrir', folder, copy=True)
+        else:
+            confirm('Ce dossier ne contient pas de banque. Créer une banque vide ?', 'Créer une banque vide', folder)
+
+    async def browse():
+        chosen = await app.native.main_window.create_file_dialog(webview.FileDialog.FOLDER)
+        if chosen:
+            field.value = chosen if isinstance(chosen, str) else chosen[0]
+
+    with ui.column().classes('w-full max-w-2xl mx-auto gap-4 mt-16'):
+        ui.label('Dossier de travail').classes('text-2xl font-light')
+        ui.label('La banque de questions et ses sauvegardes sont enregistrées dans ce dossier.').classes('text-slate-500')
+        if last_count is None and (data_dir() / 'dossier.txt').exists():
+            with ui.row().classes('w-full bg-orange-50 text-orange-900 rounded px-3 py-2 items-center'):
+                ui.icon('warning')
+                ui.label(f'La dernière banque utilisée est introuvable dans {last}. Rebrancher le disque puis '
+                         'réessayer, ou choisir un autre dossier.').classes('grow basis-0 break-words')
+                ui.button('Réessayer', icon='refresh', on_click=lambda: ui.navigate.to('/')).props('flat')
+        with ui.row().classes('w-full items-center no-wrap'):
+            field = ui.input('Chemin du dossier', value=str(last)).props('outlined').classes('grow')
+            if app.native.main_window is not None:  # a browser cannot give the path of a folder
+                ui.button('Parcourir', icon='folder_open', on_click=browse).props('outline')
+        opening = ui.button('Ouvrir', on_click=submit)
+
+
 @ui.page('/')
 def index():
+    if banque is None:
+        return folder_view()
     # edit = the Variante being edited, new = the one being created: kept across refreshes so unsaved changes survive
     state = dict(tab='Banque', sel=None, edit=None, new=None, scroll=False, drafts=[], i=0, problems=None,
                  f=dict(text='', section=None, year=None, unused=False, has_image=False))
@@ -429,9 +526,7 @@ def index():
 
 
 def main():
-    global banque
     freeze_support()
-    banque = Banque(data_dir() / 'banque.sqlite')
     native = '--browser' not in sys.argv
     ui.run(title='Banque de questions', language='fr', reload=False, native=native,
            window_size=(1400, 900) if native else None, port=8770 if not native else None)

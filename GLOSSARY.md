@@ -37,6 +37,10 @@ La lettre de la proposition juste ; en gras dans les documents Word.
 Un texte libre unique qui liste où une variante a servi (`Quiz Ch1 (20-21)`, `Exam R (08/2023)`).
 _Avoid_: Usage, moment d'utilisation
 
+**Dossier de travail**:
+Le dossier, choisi à chaque lancement, où se trouvent la banque et ses sauvegardes. Il n'y en a qu'un à la fois.
+_Avoid_: Workdir, emplacement
+
 **Créer**:
 Ajouter à la banque une question saisie à la main, sans fichier.
 _Avoid_: Importer manuellement

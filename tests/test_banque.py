@@ -5,7 +5,7 @@ from pathlib import Path
 import docx
 import pytest
 
-from quizz_automation.banque import Banque
+from quizz_automation.banque import Banque, copy_bank, count_variantes, retire_bank
 from quizz_automation.model import Element, Variante
 
 SAMPLES = Path(__file__).resolve().parent.parent / 'samples'
@@ -559,3 +559,33 @@ def test_letter_already_in_the_text_is_not_exported_twice(imported, tmp_path):
     again = Banque(tmp_path / 'again.sqlite')
     again.import_database(tmp_path / 'export.docx')
     assert [p.text for p in find(again, 'Ch1_Q3').props] == ['Réponse A', 'Réponse B', 'Réponse C', 'Réponse D']
+
+
+def test_bank_is_copied_with_its_backups_to_a_new_folder(imported, tmp_path):
+    imported.backup()
+    [backup] = (tmp_path / 'backups').iterdir()
+    target = tmp_path / 'nouveau'
+    target.mkdir()
+    assert count_variantes(target) is None
+    copy_bank(tmp_path, target)
+    assert Banque(target / 'banque.sqlite').search() == imported.search()
+    assert (target / 'backups' / backup.name).read_bytes() == backup.read_bytes()
+    assert sorted(f.name for f in target.iterdir()) == ['backups', 'banque.sqlite']
+    imported.db.close()
+    retire_bank(tmp_path)
+    assert count_variantes(tmp_path) is None and len(list(tmp_path.glob('banque-ancienne-*.sqlite'))) == 1
+
+
+def test_copy_never_overwrites_a_bank(imported, tmp_path):
+    target = tmp_path / 'autre'
+    target.mkdir()
+    Banque(target / 'banque.sqlite')
+    with pytest.raises(ValueError, match='contient déjà une banque'):
+        copy_bank(tmp_path, target)
+    assert count_variantes(target) == 0
+
+
+def test_unreadable_bank_is_reported(tmp_path):
+    (tmp_path / 'banque.sqlite').write_bytes(b'pas une base' * 100)
+    with pytest.raises(ValueError, match='lisible'):
+        count_variantes(tmp_path)

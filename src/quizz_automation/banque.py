@@ -1,8 +1,10 @@
 """The core: the single interface the UI and the tests use."""
 import json
 import re
+import shutil
 import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import date, datetime
 from pathlib import Path
 
@@ -18,6 +20,41 @@ CREATE TABLE IF NOT EXISTS variantes (
     enonce TEXT, props TEXT, correct TEXT, year TEXT, uses TEXT, french TEXT);
 CREATE TABLE IF NOT EXISTS images (variante_id INTEGER, slot INTEGER, pos INTEGER, data BLOB);
 """
+
+
+FILE_NAME = 'banque.sqlite'
+
+
+def count_variantes(folder: Path) -> int | None:
+    """How many Variantes the bank of a folder has, None without a bank. Changes nothing."""
+    if not (folder / FILE_NAME).is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(folder / FILE_NAME)) as db:
+            return db.execute('SELECT COUNT(*) FROM variantes').fetchone()[0]
+    except sqlite3.Error:
+        raise ValueError(f'Le fichier {folder / FILE_NAME} n’est pas une banque lisible') from None
+
+
+def copy_bank(source: Path, target: Path):
+    """Copy the bank and its backups to a folder without a bank. The bank appears there only once complete."""
+    if (target / FILE_NAME).exists():
+        raise ValueError(f'Le dossier {target} contient déjà une banque')
+    for backup in (source / 'backups').glob('*.sqlite'):
+        (target / 'backups').mkdir(exist_ok=True)
+        shutil.copy2(backup, target / 'backups')
+    partial = target / f'{FILE_NAME}.partiel'
+    partial.unlink(missing_ok=True)
+    with closing(sqlite3.connect(source / FILE_NAME)) as old, closing(sqlite3.connect(partial)) as new:
+        old.backup(new)
+        if new.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+            raise ValueError('La copie de la banque est abîmée : l’ancienne reste utilisée')
+    partial.rename(target / FILE_NAME)
+
+
+def retire_bank(folder: Path):
+    """Rename the bank of a folder that is no longer used, so that nobody takes it for the current one."""
+    (folder / FILE_NAME).rename(folder / f'banque-ancienne-{datetime.now():%Y%m%d-%H%M%S}.sqlite')
 
 
 class Banque:
